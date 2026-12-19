@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CLOUD_FRAGMENT_SHADER, CLOUD_VERTEX_SHADER } from '../shaders/cloudShader';
+import { CLOUD_FRAGMENT_SHADER, CLOUD_VERTEX_SHADER, VIRGA_FRAGMENT_SHADER } from '../shaders/cloudShader';
 import { createSeededRng, normalizeSeed, WeatherRegime } from '../sky/SkyRecipe';
 import { DynamicAtmosphereState, SKY_CLOUD_BASE_KM, SKY_PLANET_RADIUS_KM } from './WeatherSystem';
 import { SKYSCAPE_DEPTH_RANGE_KM } from './VolumetricCloudSystem';
@@ -200,6 +200,9 @@ export class HeroCloudField {
   private readonly placeholderTex: THREE.Data3DTexture;
   private readonly material: THREE.ShaderMaterial;
   private readonly mesh: THREE.Mesh;
+  private readonly virgaScene: THREE.Scene;
+  private readonly virgaMaterial: THREE.ShaderMaterial;
+  private readonly virgaMesh: THREE.Mesh;
 
   private readonly loadedMap = new Map<string, LoadedHeroVolume>();
   private readonly congestusPool: LoadedHeroVolume[] = [];
@@ -280,12 +283,54 @@ export class HeroCloudField {
         uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
         uLightningIntensity: { value: 0.0 },
         uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
+        uStormAnvil: { value: 0.0 },
       },
     });
 
     this.mesh = new THREE.Mesh(this.boxGeom, this.material);
     this.mesh.frustumCulled = false;
     this.scene.add(this.mesh);
+
+    this.virgaScene = new THREE.Scene();
+    this.virgaMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: CLOUD_VERTEX_SHADER,
+      fragmentShader: VIRGA_FRAGMENT_SHADER,
+      side: THREE.BackSide,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.SrcAlphaFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.SrcAlphaFactor,
+      uniforms: {
+        uVolume: { value: placeholder },
+        uDetailVolume: { value: detailTex },
+        uInvModel: { value: new THREE.Matrix4() },
+        uBoxHalf: { value: new THREE.Vector3(1, 1, 1) },
+        uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
+        uTime: { value: 0.0 },
+        uFrameIndex: { value: 0 },
+        uHdrEncodeScale: { value: hdrEncodeScale },
+        uOpacityScale: { value: 1.0 },
+        uStorminess: { value: 0.0 },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
+        uAerialScale: { value: 0.0135 },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5) },
+        uSunColor: { value: new THREE.Vector3(1.0, 0.95, 0.86) },
+        uSkyHorizon: { value: new THREE.Vector3(0.34, 0.60, 0.90) },
+        uAmbientBottom: { value: new THREE.Vector3(0.064, 0.096, 0.17) },
+        uOvercast: { value: 0.0 },
+        uLightningIntensity: { value: 0.0 },
+      },
+    });
+    this.virgaMesh = new THREE.Mesh(this.boxGeom, this.virgaMaterial);
+    this.virgaMesh.frustumCulled = false;
+    this.virgaScene.add(this.virgaMesh);
   }
 
   /** Starts non-blocking background streaming of the core real Colab Navier-Stokes volumes (~1-2 MB) */
@@ -356,6 +401,7 @@ export class HeroCloudField {
 
   public setHdrEncodeScale(scale: number): void {
     this.material.uniforms.uHdrEncodeScale.value = scale;
+    this.virgaMaterial.uniforms.uHdrEncodeScale.value = scale;
   }
 
   /**
@@ -702,6 +748,44 @@ export class HeroCloudField {
       u.uDetailFreq.value = vol.spec.detailFreq;
       u.uWispyShear.value = vol.spec.wispyShear;
       u.uOpacityScale.value = opacityScale;
+      u.uStormAnvil.value = inst.specKind === 'anvil' ? atm.storminess : 0.0;
+
+      // For Storm Cumulonimbus Anvils, render subtle rain curtains (virga) hanging directly beneath the dark base
+      if (inst.specKind === 'anvil' && atm.storminess > 0.35) {
+        const virgaHalfY = Math.min(0.85, inst.boxHalf.y * 0.36);
+        const virgaY = inst.worldPos.y - inst.boxHalf.y * 0.72 - virgaHalfY * 0.65;
+        const vu = this.virgaMaterial.uniforms;
+        this.tmpRigidMat.compose(
+          new THREE.Vector3(inst.worldPos.x, virgaY, inst.worldPos.z),
+          this.tmpQuat,
+          this.tmpScaleOne
+        );
+        vu.uInvModel.value.copy(this.tmpRigidMat).invert();
+        vu.uVolume.value = vol.texture;
+        vu.uBoxHalf.value.set(inst.boxHalf.x * 0.88, virgaHalfY, inst.boxHalf.z * 0.88);
+        vu.uDetailOffset.value.copy(inst.detailOffset);
+        vu.uTime.value = opts.simTime;
+        vu.uFrameIndex.value = opts.frameIndex;
+        vu.uOpacityScale.value = opacityScale;
+        vu.uStorminess.value = atm.storminess;
+        vu.uAerialScale.value = u.uAerialScale.value;
+        vu.uSunDir.value.copy(opts.sunDir);
+        vu.uSunColor.value.set(atm.sunColor[0], atm.sunColor[1], atm.sunColor[2]);
+        vu.uSkyHorizon.value.set(atm.skyHorizon[0], atm.skyHorizon[1], atm.skyHorizon[2]);
+        vu.uAmbientBottom.value.set(atm.ambientBottom[0], atm.ambientBottom[1], atm.ambientBottom[2]);
+        vu.uOvercast.value = atm.overcast;
+        vu.uLightningIntensity.value = opts.lightningIntensity;
+
+        this.virgaMesh.position.set(inst.worldPos.x, virgaY, inst.worldPos.z);
+        this.virgaMesh.quaternion.copy(this.tmpQuat);
+        this.virgaMesh.scale.set(inst.boxHalf.x * 1.76, virgaHalfY * 2.0, inst.boxHalf.z * 1.76);
+        this.virgaMesh.updateMatrixWorld(true);
+        renderer.render(this.virgaScene, camera);
+
+        // Restore rigid matrix for the anvil cloud mesh
+        this.tmpRigidMat.compose(inst.worldPos, this.tmpQuat, this.tmpScaleOne);
+        u.uInvModel.value.copy(this.tmpRigidMat).invert();
+      }
 
       renderer.render(this.scene, camera);
     }
@@ -721,5 +805,6 @@ export class HeroCloudField {
     this.placeholderTex.dispose();
     this.boxGeom.dispose();
     this.material.dispose();
+    this.virgaMaterial.dispose();
   }
 }

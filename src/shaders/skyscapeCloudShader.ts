@@ -610,7 +610,7 @@ void main() {
   vec3 sunStepDir = normalize(vec3(uSunDir.x, max(uSunDir.y, 0.065), uSunDir.z));
   vec2 detSunRotXZ = WEATHER_ROT_B * sunStepDir.xz;
   vec3 detSunStep = vec3(detSunRotXZ.x, sunStepDir.y, detSunRotXZ.y) * 0.085;
-  float lAlign = uLightningIntensity > 0.005 ? pow(max(dot(rd, uLightningDir), 0.0), 5.0) : 0.0;
+  float lAlign = uLightningIntensity > 0.005 ? pow(max(dot(rd, uLightningDir), 0.0), 3.2) : 0.0;
 
   // Uncorrelated 2D hash + Golden-Ratio temporal sequence (ZERO grid / moire!)
   float temporalPhase = fract(float(uFrameIndex) * 0.61803398875);

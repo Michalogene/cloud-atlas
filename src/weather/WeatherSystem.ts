@@ -404,7 +404,7 @@ export function evaluateWeatherAtmosphere(
  * Procedural intra-cloud sheet lightning state machine for Storm Front weather.
  */
 export class LightningController {
-  private cooldown = 2.4;
+  private cooldown = 1.1;
   private flashIntensity = 0.0;
   private secondaryDelay = -1.0;
   private dirX = -0.35;
@@ -444,9 +444,9 @@ export class LightningController {
       this.dirX = Math.cos(angle) * cosE;
       this.dirY = Math.sin(elev);
       this.dirZ = Math.sin(angle) * cosE;
-      this.flashIntensity = 0.85 + this.nextRand() * 0.55;
-      this.secondaryDelay = this.nextRand() > 0.35 ? 0.09 + this.nextRand() * 0.12 : -1.0;
-      this.cooldown = 3.2 + this.nextRand() * 5.8;
+      this.flashIntensity = 0.95 + this.nextRand() * 0.60;
+      this.secondaryDelay = this.nextRand() > 0.30 ? 0.08 + this.nextRand() * 0.12 : -1.0;
+      this.cooldown = 1.9 + this.nextRand() * 3.4;
     }
 
     return { intensity: this.flashIntensity, dir: [this.dirX, this.dirY, this.dirZ] };

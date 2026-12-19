@@ -794,11 +794,14 @@ function App() {
       } else if (params.viewMode === 'skyscape') {
         if (key === '1') {
           e.preventDefault();
-          jumpAltitude('below');
+          jumpAltitude('ground');
         } else if (key === '2') {
           e.preventDefault();
-          jumpAltitude('inside');
+          jumpAltitude('below');
         } else if (key === '3') {
+          e.preventDefault();
+          jumpAltitude('inside');
+        } else if (key === '4') {
           e.preventDefault();
           jumpAltitude('above');
         }

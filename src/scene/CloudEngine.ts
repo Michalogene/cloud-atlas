@@ -721,6 +721,7 @@ export class CloudEngine {
         uDepthRange: { value: SINGLE_DEPTH_RANGE },
         uLightningIntensity: { value: 0.0 },
         uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
+        uStormAnvil: { value: 0.0 },
       },
     });
   }

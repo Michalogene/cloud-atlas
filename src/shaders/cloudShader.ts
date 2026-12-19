@@ -415,12 +415,12 @@ float sampleWeatherCloudShadow(vec2 worldXZ) {
   const mat2 W_ROT_A = mat2(0.9238795, -0.3826834, 0.3826834, 0.9238795);
   const mat2 W_ROT_B = mat2(0.80, -0.60, 0.60, 0.80);
 
-  vec4 wB = texture(uWeatherTex, (W_ROT_B * (wp + vec2(17.3, -9.4))) * W_SCALE_B);
+  vec4 wB = textureLod(uWeatherTex, (W_ROT_B * (wp + vec2(17.3, -9.4))) * W_SCALE_B, 0.0);
   vec2 domainWarp = (wB.ba - 0.5) * 5.2;
-  vec4 wA = texture(uWeatherTex, (W_ROT_A * (wp + domainWarp)) * W_SCALE_A);
+  vec4 wA = textureLod(uWeatherTex, (W_ROT_A * (wp + domainWarp)) * W_SCALE_A, 0.0);
 
   // Mesoscale cloud-puff modulation on the same advected sun-projected coordinates (visible across 30m..3km valley!)
-  vec4 wCell = texture(uWeatherTex, (W_ROT_A * (wp * 3.4 + domainWarp * 0.8)) * W_SCALE_A);
+  vec4 wCell = textureLod(uWeatherTex, (W_ROT_A * (wp * 3.4 + domainWarp * 0.8)) * W_SCALE_A, 0.0);
 
   float covField = clamp(wA.r * 0.56 + wB.r * 0.22 + wCell.r * 0.22, 0.0, 1.0);
   float holeField = clamp(min(wA.g, mix(1.0, wB.g * 1.15, 0.52)), 0.0, 1.0);
@@ -491,8 +491,15 @@ vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
   float nearMask = smoothstep(nearH + aa, nearH - aa, elev);
   float planeMask = smoothstep(0.0012, -0.0055, elev);
 
-  // Far alpine mountain range veiled in Rayleigh horizon mist (with live moving cloud shadow bands!)
-  float farShadow = mix(1.0, sampleWeatherCloudShadow(cameraPosition.xz + hDir * 22.0), 0.55);
+  // Single sun-projected weather cloud shadow lookup per ground pixel (keeps HLSL AST compact & fast!)
+  float tShadow = planeMask > 0.001
+    ? clamp(camAlt / max(-elev + 0.00045, 1e-4), 0.0, 8.0)
+    : (nearMask > 0.001 ? 7.5 : 20.0);
+  vec2 shadowGroundPos = cameraPosition.xz + rd.xz * tShadow;
+  float groundCloudShadow = sampleWeatherCloudShadow(shadowGroundPos);
+
+  // Far alpine mountain range veiled in Rayleigh horizon mist
+  float farShadow = mix(1.0, groundCloudShadow, 0.55);
   vec3 farBase = mix(vec3(0.055, 0.088, 0.148), vec3(0.105, 0.064, 0.082), sunsetFactor * 0.74);
   farBase *= (0.14 + 0.86 * sunDaylight) * mix(1.0, 0.78, uOvercast) * (1.0 - uStorminess * 0.35);
   farBase += sunTint * max(farSlope, 0.0) * 0.065 * sunVis * farShadow;
@@ -501,7 +508,7 @@ vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
   farCol += sunTint * pow(max(cosSun, 0.0), 5.0) * (0.20 + 0.34 * sunsetFactor) * sunVis * (1.0 - farGrad * 0.55);
 
   // Near rolling foothills (anchors the horizon smoothly into the foreground plain with sweeping cloud shadows!)
-  float nearShadow = sampleWeatherCloudShadow(cameraPosition.xz + hDir * 7.5);
+  float nearShadow = groundCloudShadow;
   vec3 nearBase = mix(vec3(0.036, 0.058, 0.044), vec3(0.062, 0.044, 0.034), sunsetFactor * 0.68);
   nearBase *= (0.12 + 0.88 * sunDaylight) * mix(1.0, 0.74, uOvercast) * (1.0 - uStorminess * 0.40);
   nearBase *= mix(0.52, 1.12, nearShadow);
@@ -544,11 +551,8 @@ vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
     albedo = mix(albedo, richMoss, smoothstep(0.55, 0.85, patchVal) * 0.52);
     albedo *= mix(0.76, 1.24, patchVal * 0.58 + tuftVal * 0.42);
 
-    // True sun-projected & wind-advected cloud shadows from uWeatherTex (gliding in sync with overhead clouds!)
-    // Use expanded horizon perspective distance (tShadow) so sweeping 1..5 km cloud bands read vividly across the plain
-    float tShadow = clamp(camAlt / max(-elev + 0.00045, 1e-4), 0.0, 8.0);
-    vec2 shadowGroundPos = cameraPosition.xz + rd.xz * tShadow;
-    float cloudShadow = sampleWeatherCloudShadow(shadowGroundPos);
+    // Reuse sun-projected & wind-advected cloud shadow from uWeatherTex (gliding in sync with overhead clouds!)
+    float cloudShadow = groundCloudShadow;
 
     // Physical terrain shading (raking sun N·L + sky dome bounce + horizon mist)
     float nDotL = clamp(dot(gNorm, uSunDir), 0.0, 1.0);
@@ -632,6 +636,35 @@ vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
   return rayTint * (shaft * phase * strength);
 }
 
+// Subtle enveloping atmospheric mist veil when flying directly inside cloud density (Inside viewpoint)
+// Lightweight & zero extra texture fetches; applied before crepuscular rays so sunbeams cut through the mist!
+vec4 computeInsideCloudVeilHDR(vec3 rd, float transmittance) {
+  float camAlt = cameraPosition.y;
+  float topAlt = uLayerBase + uLayerThickness;
+  float layerBand =
+    smoothstep(uLayerBase - 0.30, uLayerBase + 0.42, camAlt) *
+    smoothstep(topAlt + 0.30, topAlt - 0.55, camAlt);
+  if (layerBand <= 0.002) return vec4(0.0);
+
+  float surroundCloud = 1.0 - transmittance;
+  float covFactor = smoothstep(0.08, 0.55, uCoverage) * (1.0 - uBreaks * 0.22);
+  float veilAlpha = clamp((0.05 + 0.24 * surroundCloud) * layerBand * covFactor, 0.0, 0.30);
+
+  float sunY = uSunDir.y;
+  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.24, sunY), 0.0, 1.0);
+  float sunDaylight = smoothstep(-0.08, 0.06, sunY);
+  float cosSun = dot(rd, uSunDir);
+  float fwdScatter = pow(max(cosSun, 0.0), 4.5) * 0.68 + pow(max(cosSun, 0.0), 16.0) * 0.38;
+
+  vec3 sunTint = mix(uSunColor, vec3(1.0, 0.46, 0.16), sunsetFactor * 0.76 * (1.0 - uOvercast));
+  vec3 horizonCol = mix(uSkyHorizon, vec3(1.14, 0.42, 0.16), sunsetFactor * 0.50 * (1.0 - uOvercast));
+  vec3 baseMist = mix(uSkyZenith * 0.42 + horizonCol * 0.58, horizonCol * 0.85, 0.54 + 0.26 * uOvercast);
+  baseMist *= (0.16 + 0.84 * sunDaylight) * (1.0 - uStorminess * 0.46);
+  vec3 mistHDR = baseMist * 0.78 + sunTint * fwdScatter * (0.36 + 0.30 * sunsetFactor) * sunDaylight * (1.0 - uOvercast * 0.65);
+
+  return vec4(max(mistHDR, vec3(0.0)), veilAlpha);
+}
+
 vec3 acesFilmic(vec3 x) {
   const float a = 2.51;
   const float b = 0.03;
@@ -654,9 +687,12 @@ void main() {
   vec3 finalHDR = cloudHDR;
   vec3 rd = vec3(0.0, 1.0, 0.0);
   bool needGround = (uSkyscapeMode > 0.5 && cameraPosition.y < 0.14);
+  bool needInsideVeil =
+    (!isHdrCubeFace && uSkyscapeMode > 0.5 && uCoverage > 0.08 &&
+     cameraPosition.y > uLayerBase - 0.35 && cameraPosition.y < uLayerBase + uLayerThickness + 0.35);
   bool needRays = (!isHdrCubeFace && uSunScreenWeight > 0.002 && uCloudPresence > 0.002 && uSunDir.y > -0.045);
   float groundAlpha = 0.0;
-  if (transmittance > 0.002 || needGround || needRays) {
+  if (transmittance > 0.002 || needGround || needRays || needInsideVeil) {
     vec4 viewPos = uInvProjection * vec4(sampleNdc, 1.0, 1.0);
     vec3 viewDir = normalize(viewPos.xyz / viewPos.w);
     rd = normalize((uCameraWorld * vec4(viewDir, 0.0)).xyz);
@@ -668,6 +704,12 @@ void main() {
       if (ground.a > 0.001) {
         finalHDR = mix(finalHDR, ground.rgb, ground.a);
         groundAlpha = ground.a;
+      }
+    }
+    if (needInsideVeil) {
+      vec4 veil = computeInsideCloudVeilHDR(rd, transmittance);
+      if (veil.a > 0.001) {
+        finalHDR = mix(finalHDR, veil.rgb, veil.a);
       }
     }
     if (needRays) {
@@ -759,6 +801,7 @@ uniform float uOpacityScale;
 uniform float uDepthRange;
 uniform float uLightningIntensity;
 uniform vec3 uLightningDir;
+uniform float uStormAnvil;
 
 ${SHARED_MATH_GLSL}
 
@@ -1039,11 +1082,16 @@ void main() {
       float stepTrans = exp(-stepExtinction);
       float alphaStep = transmittance * (1.0 - stepTrans);
 
-      // Intra-cloud sheet lightning illuminating storm clouds from within
+      // Intra-cloud sheet lightning illuminating storm clouds & convective anvil trunk from within
       vec3 lightningGlow = vec3(0.0);
       if (uLightningIntensity > 0.005) {
-        float lAlign = pow(max(dot(rdWorld, uLightningDir), 0.0), 6.0);
-        lightningGlow = vec3(0.82, 0.92, 1.45) * (uLightningIntensity * 2.2 * lAlign * (0.35 + 0.65 * exp(-tau * 0.35)));
+        float lAlign = pow(max(dot(rdWorld, uLightningDir), 0.0), 3.8);
+        float radial2 = dot(uvw.xz - vec2(0.5), uvw.xz - vec2(0.5));
+        float trunkBand = smoothstep(0.02, 0.34, h) * smoothstep(0.88, 0.30, h);
+        float coreGlow = exp(-radial2 * 8.5) * trunkBand * uStormAnvil;
+        lightningGlow = vec3(0.76, 0.88, 1.54) * (
+          uLightningIntensity * (2.4 * lAlign + 4.4 * coreGlow) * (0.38 + 0.62 * exp(-tau * 0.28))
+        );
       }
 
       vec3 stepLuminance = directLight + ambientLight + lightningGlow;
@@ -1082,6 +1130,120 @@ void main() {
 
   outColor = vec4(scatteredLight * uHdrEncodeScale, transmittance);
   // Premultiplied depth for exact multi-cloud hardware alpha blending (RGB: 1*src + A_src*dst)
+  outDepth = vec4((tWeighted / max(uDepthRange, 1.0)) * opacity, opacity, 0.0, transmittance);
+}
+`;
+
+// Dedicated ultra-lightweight Storm Virga (rain curtain) shader rendered strictly beneath Cumulonimbus Anvil bases
+export const VIRGA_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+precision highp sampler3D;
+
+in vec3 vWorldPos;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outDepth;
+
+uniform sampler3D uVolume;
+uniform sampler3D uDetailVolume;
+uniform mat4 uInvModel;
+uniform vec3 uBoxHalf;
+uniform vec3 uDetailOffset;
+uniform float uTime;
+uniform int uFrameIndex;
+uniform float uHdrEncodeScale;
+uniform float uOpacityScale;
+uniform float uStorminess;
+uniform float uDepthRange;
+uniform float uAerialScale;
+
+uniform vec3 uSunDir;
+uniform vec3 uSunColor;
+uniform vec3 uSkyHorizon;
+uniform vec3 uAmbientBottom;
+uniform float uOvercast;
+uniform float uLightningIntensity;
+
+${SHARED_MATH_GLSL}
+
+vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
+  vec3 safeRd = vec3(
+    abs(rd.x) < 1e-6 ? (rd.x >= 0.0 ? 1e-6 : -1e-6) : rd.x,
+    abs(rd.y) < 1e-6 ? (rd.y >= 0.0 ? 1e-6 : -1e-6) : rd.y,
+    abs(rd.z) < 1e-6 ? (rd.z >= 0.0 ? 1e-6 : -1e-6) : rd.z
+  );
+  vec3 invRd = 1.0 / safeRd;
+  vec3 t0 = (bMin - ro) * invRd;
+  vec3 t1 = (bMax - ro) * invRd;
+  vec3 tMin = min(t0, t1);
+  vec3 tMax = max(t0, t1);
+  return vec2(max(max(tMin.x, tMin.y), tMin.z), min(min(tMax.x, tMax.y), tMax.z));
+}
+
+void main() {
+  vec3 rdWorld = normalize(vWorldPos - cameraPosition);
+  vec3 ro = (uInvModel * vec4(cameraPosition, 1.0)).xyz;
+  vec3 rd = normalize((uInvModel * vec4(rdWorld, 0.0)).xyz);
+
+  vec2 hit = intersectBox(ro, rd, -uBoxHalf, uBoxHalf);
+  float tStart = max(hit.x, 0.0);
+  float tEnd = hit.y;
+  if (tEnd <= tStart) {
+    outColor = vec4(0.0, 0.0, 0.0, 1.0);
+    outDepth = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+
+  const int STEPS = 10;
+  float stepLen = (tEnd - tStart) / float(STEPS);
+  float jitter = fract(hash21(gl_FragCoord.xy) + fract(float(uFrameIndex) * 0.61803398875));
+  vec3 invBoxSize = 1.0 / (2.0 * uBoxHalf);
+
+  float sunDaylight = smoothstep(-0.08, 0.06, uSunDir.y);
+  float cosTheta = dot(rdWorld, uSunDir);
+  vec3 rainCol = mix(uAmbientBottom * 0.72, uSkyHorizon * 0.34, 0.38) * (0.24 + 0.76 * sunDaylight);
+  rainCol += uSunColor * pow(max(cosTheta, 0.0), 5.5) * 0.24 * sunDaylight * (1.0 - uOvercast * 0.55);
+  rainCol += vec3(0.68, 0.82, 1.45) * (uLightningIntensity * 0.72 * uStorminess);
+
+  vec3 scattered = vec3(0.0);
+  float transmittance = 1.0;
+  float depthNum = 0.0;
+  float depthDen = 0.0;
+
+  for (int i = 0; i < STEPS; i++) {
+    float t = tStart + (float(i) + jitter) * stepLen;
+    vec3 p = ro + rd * t;
+    vec3 uvw = (p + uBoxHalf) * invBoxSize;
+
+    // Anchor rain curtains strictly underneath the dense core of the Cumulonimbus Anvil above
+    float overhead = textureLod(uVolume, vec3(uvw.x, 0.24, uvw.z), 0.0).r;
+    float coreMask = smoothstep(0.14, 0.52, overhead);
+    if (coreMask > 0.01) {
+      vec3 streakP = vec3(
+        (p.x + p.y * 0.28) * 0.72,
+        p.y * 0.14 + uTime * 0.18,
+        (p.z + p.y * 0.16) * 0.72
+      ) + uDetailOffset * 0.65;
+      float streak = smoothstep(0.24, 0.82, textureLod(uDetailVolume, streakP, 0.0).r);
+      // Evaporates softly toward the ground (uvw.y = 0) and blends smoothly into the dark base (uvw.y = 1)
+      float vertFade = smoothstep(0.0, 0.52, uvw.y) * smoothstep(1.0, 0.78, uvw.y);
+      float dens = coreMask * streak * vertFade * 0.42 * uStorminess;
+      float sTrans = exp(-dens * stepLen * uOpacityScale);
+      float alpha = transmittance * (1.0 - sTrans);
+      scattered += alpha * rainCol;
+      transmittance *= sTrans;
+      depthNum += alpha * t;
+      depthDen += alpha;
+    }
+  }
+
+  float opacity = 1.0 - transmittance;
+  float tWeighted = depthDen > 1e-4 ? (depthNum / depthDen) : 0.0;
+  if (tWeighted > 0.001 && opacity > 0.001) {
+    float aerialMix = (1.0 - exp(-tWeighted * uAerialScale)) * 0.88;
+    scattered = mix(scattered, uSkyHorizon * 0.65 * opacity, aerialMix);
+  }
+
+  outColor = vec4(scattered * uHdrEncodeScale, transmittance);
   outDepth = vec4((tWeighted / max(uDepthRange, 1.0)) * opacity, opacity, 0.0, transmittance);
 }
 `;
