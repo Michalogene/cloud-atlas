@@ -4,6 +4,7 @@ import {
   CLOUD_VERTEX_SHADER,
   COMPOSITE_FRAGMENT_SHADER,
   COMPOSITE_VERTEX_SHADER,
+  CUBE_TO_EQUIRECT_FRAGMENT_SHADER,
   FULLSCREEN_VERTEX_SHADER,
   GODRAYS_FRAGMENT_SHADER,
   RESOLVE_FRAGMENT_SHADER,
@@ -640,6 +641,8 @@ export class CloudEngine {
         uSunScreenWeight: { value: 0.0 },
         uViewportAspect: { value: 16 / 9 },
         uCloudPresence: { value: 0.5 },
+        uLinearHdrExport: { value: 0.0 },
+        uSampleWeight: { value: 1.0 },
       },
     });
     this.compositeMesh = new THREE.Mesh(makeFullscreenTri(), this.compositeMaterial);
@@ -910,7 +913,12 @@ export class CloudEngine {
     return ok;
   }
 
-  /** Renders a true un-tonemapped 360°×180° Linear HDR Float32 equirectangular image for .hdr export */
+  /**
+   * Renders a true un-tonemapped 360°×180° Linear HDR Float32 equirectangular image for `.hdr` export.
+   * Captures a seamless 6-face linear HDR cubemap combining BOTH the 285 km procedural sky AND
+   * the real A100 Navier-Stokes HeroCloudField volumes (exact seed, lighting, wind & altitude),
+   * then reprojects to equirectangular via seamless WebGL2 hardware `samplerCube` filtering.
+   */
   public captureEquirectangularHDR(
     width = 2048,
     height = 1024,
@@ -919,15 +927,242 @@ export class CloudEngine {
     this.camera.updateMatrixWorld();
     this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
     this.syncUniforms();
-    // Ensure 360° HDRI uses full uninterrupted procedural horizon with zero foreground clear hole
-    this.skyscapeSystem.setHeroClearRadius(0.0);
-    return this.skyscapeSystem.renderEquirectangularHDR(
-      this.renderer,
-      this.camera,
-      width,
-      height,
-      samples
+
+    if (this.heroCloudField.isReady()) {
+      this.heroCloudField.snapFadeIn();
+    }
+
+    const supportsFloat = this.renderer.extensions.has('EXT_color_buffer_float');
+    const supportsHalfFloat =
+      supportsFloat || this.renderer.extensions.has('EXT_color_buffer_half_float');
+    const cubeRTType = supportsHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    const faceEncodeScale = supportsHalfFloat ? 1.0 : 0.03;
+    const faceDecodeScale = supportsHalfFloat ? 1.0 : 1.0 / 0.03;
+
+    const faceSize = width >= 4096 ? 1536 : 1024;
+    const nSamples = Math.max(1, Math.min(8, samples));
+
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevCubeFace = this.renderer.getActiveCubeFace();
+    const prevMipLevel = this.renderer.getActiveMipmapLevel();
+    const prevSkyState = this.skyscapeSystem.getHdrRenderState();
+    const prevHeroEncode = this.heroCloudField.getHdrEncodeScale();
+
+    const faceCloudRT = new THREE.WebGLRenderTarget(faceSize, faceSize, {
+      count: 2,
+      format: THREE.RGBAFormat,
+      type: cubeRTType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+    const cubeRT = new THREE.WebGLCubeRenderTarget(faceSize, {
+      format: THREE.RGBAFormat,
+      type: cubeRTType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+    const equirectRT = new THREE.WebGLRenderTarget(width, height, {
+      format: THREE.RGBAFormat,
+      type: supportsFloat ? THREE.FloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+
+    const triGeom = new THREE.BufferGeometry();
+    triGeom.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)
     );
+
+    const srcU = this.compositeMaterial.uniforms;
+    const hdrFaceMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: COMPOSITE_VERTEX_SHADER,
+      fragmentShader: COMPOSITE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneFactor,
+      uniforms: {
+        uCloudTex: { value: faceCloudRT.textures[0] },
+        uGodRaysTex: { value: this.godRaysRT.texture },
+        uHdrDecodeScale: { value: faceDecodeScale },
+        uInvProjection: { value: new THREE.Matrix4() },
+        uCameraWorld: { value: new THREE.Matrix4() },
+        uSunDir: { value: (srcU.uSunDir.value as THREE.Vector3).clone() },
+        uSunColor: { value: (srcU.uSunColor.value as THREE.Vector3).clone() },
+        uSkyZenith: { value: (srcU.uSkyZenith.value as THREE.Vector3).clone() },
+        uSkyHorizon: { value: (srcU.uSkyHorizon.value as THREE.Vector3).clone() },
+        uGroundColor: { value: (srcU.uGroundColor.value as THREE.Vector3).clone() },
+        uTurbidity: { value: srcU.uTurbidity.value },
+        uOvercast: { value: srcU.uOvercast.value },
+        uExposure: { value: srcU.uExposure.value },
+        uSkyscapeMode: { value: 1.0 },
+        uCirrusAmount: { value: srcU.uCirrusAmount.value },
+        uStorminess: { value: srcU.uStorminess.value },
+        uWeatherTex: { value: srcU.uWeatherTex.value },
+        uWindOffset: { value: (srcU.uWindOffset.value as THREE.Vector2).clone() },
+        uSeedWeatherOffset: { value: (srcU.uSeedWeatherOffset.value as THREE.Vector2).clone() },
+        uSeedWeatherScale: { value: srcU.uSeedWeatherScale.value },
+        uSeedRot: { value: (srcU.uSeedRot.value as THREE.Vector2).clone() },
+        uCoverage: { value: srcU.uCoverage.value },
+        uBreaks: { value: srcU.uBreaks.value },
+        uLayerBase: { value: srcU.uLayerBase.value },
+        uLayerThickness: { value: srcU.uLayerThickness.value },
+        uSunScreenUv: { value: new THREE.Vector2(0.5, 0.5) },
+        uGodRaysTexel: { value: new THREE.Vector2(1 / 256, 1 / 144) },
+        uSunScreenWeight: { value: 0.0 },
+        uViewportAspect: { value: 1.0 },
+        uCloudPresence: { value: 0.0 },
+        uLinearHdrExport: { value: 1.0 },
+        uSampleWeight: { value: (1.0 / nSamples) * faceEncodeScale },
+      },
+    });
+    const hdrFaceScene = new THREE.Scene();
+    const hdrFaceMesh = new THREE.Mesh(triGeom, hdrFaceMat);
+    hdrFaceMesh.frustumCulled = false;
+    hdrFaceScene.add(hdrFaceMesh);
+
+    const equirectMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: CUBE_TO_EQUIRECT_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+      uniforms: {
+        uCubeTex: { value: cubeRT.texture },
+        uInvEncodeScale: { value: faceDecodeScale },
+      },
+    });
+    const equirectScene = new THREE.Scene();
+    const equirectMesh = new THREE.Mesh(triGeom, equirectMat);
+    equirectMesh.frustumCulled = false;
+    equirectScene.add(equirectMesh);
+
+    const CUBE_FACES: ReadonlyArray<{
+      target: readonly [number, number, number];
+      up: readonly [number, number, number];
+    }> = [
+      { target: [1, 0, 0], up: [0, 1, 0] },   // 0: +X
+      { target: [-1, 0, 0], up: [0, 1, 0] },  // 1: -X
+      { target: [0, 1, 0], up: [0, 0, -1] },  // 2: +Y
+      { target: [0, -1, 0], up: [0, 0, 1] },  // 3: -Y
+      { target: [0, 0, 1], up: [0, 1, 0] },   // 4: +Z
+      { target: [0, 0, -1], up: [0, 1, 0] },  // 5: -Z
+    ];
+
+    const cubeCam = new THREE.PerspectiveCamera(90, 1, 0.001, 600.0);
+    cubeCam.position.copy(this.camera.position);
+    const outFloat = new Float32Array(width * height * 4);
+
+    try {
+      const heroClearKm = this.heroCloudField.getActiveClearRadiusKm(
+        this.currentSkyAtm.coverage,
+        this.camera.position.y
+      );
+      this.skyscapeSystem.setHeroClearRadius(heroClearKm);
+      this.skyscapeSystem.setHdrRenderState({
+        maxSteps: Math.max(prevSkyState.maxSteps, 84),
+        lightSteps: Math.max(prevSkyState.lightSteps, 5),
+        hdrEncodeScale: faceEncodeScale,
+      });
+      this.heroCloudField.setHdrEncodeScale(faceEncodeScale);
+      const lightning = this.skyscapeSystem.getLightningState();
+
+      for (let f = 0; f < 6; f++) {
+        const face = CUBE_FACES[f];
+        cubeCam.up.set(face.up[0], face.up[1], face.up[2]);
+        cubeCam.lookAt(
+          cubeCam.position.x + face.target[0],
+          cubeCam.position.y + face.target[1],
+          cubeCam.position.z + face.target[2]
+        );
+        cubeCam.updateMatrixWorld(true);
+        cubeCam.matrixWorldInverse.copy(cubeCam.matrixWorld).invert();
+
+        hdrFaceMat.uniforms.uInvProjection.value.copy(cubeCam.projectionMatrixInverse);
+        hdrFaceMat.uniforms.uCameraWorld.value.copy(cubeCam.matrixWorld);
+
+        this.renderer.setRenderTarget(cubeRT, f);
+        this.renderer.setClearColor(0x000000, 0.0);
+        this.renderer.clear(true, false, false);
+
+        for (let s = 0; s < nSamples; s++) {
+          const sampleFrame = (s * 3) & 15;
+          this.skyscapeSystem.setHdrRenderState({ frameIndex: sampleFrame });
+
+          // Pass 1A: 285 km procedural skyscape into faceCloudRT
+          this.renderer.setRenderTarget(faceCloudRT);
+          this.renderer.setClearColor(0x000000, 1.0);
+          this.renderer.clear(true, false, false);
+          this.skyscapeSystem.render(this.renderer, cubeCam);
+
+          // Pass 1B: Real A100 Navier-Stokes Hero fluid clouds composited over procedural skyscape
+          this.heroCloudField.render(this.renderer, cubeCam, {
+            atmosphere: this.currentSkyAtm,
+            sunDir: this.tmpSunDir,
+            windOffset: this.skyscapeSystem.getWindOffset(),
+            density: this.params.density,
+            detail: this.params.detail,
+            simTime: this.simTime,
+            frameIndex: sampleFrame,
+            maxPrimarySteps: 72,
+            lightSteps: 5,
+            lightningIntensity: lightning.intensity,
+            lightningDir: lightning.dir,
+            dt: 0,
+          });
+
+          // Pass 2: Linear HDR sky + cloud composite accumulated into cubeRT face f
+          this.renderer.setRenderTarget(cubeRT, f);
+          this.renderer.render(hdrFaceScene, cubeCam);
+        }
+      }
+
+      // Pass 3: Seamless samplerCube -> 360x180 linear Float32 equirectangular projection
+      this.renderer.setRenderTarget(equirectRT);
+      this.renderer.setClearColor(0x000000, 1.0);
+      this.renderer.clear(true, false, false);
+      this.renderer.render(equirectScene, cubeCam);
+
+      if (supportsFloat) {
+        this.renderer.readRenderTargetPixels(equirectRT, 0, 0, width, height, outFloat);
+      } else {
+        const bytes = new Uint8Array(width * height * 4);
+        this.renderer.readRenderTargetPixels(equirectRT, 0, 0, width, height, bytes);
+        for (let i = 0; i < outFloat.length; i++) {
+          outFloat[i] = (bytes[i] / 255.0) * faceDecodeScale;
+        }
+      }
+    } finally {
+      this.skyscapeSystem.setHdrRenderState(prevSkyState);
+      this.heroCloudField.setHdrEncodeScale(prevHeroEncode);
+      this.renderer.setRenderTarget(prevTarget, prevCubeFace, prevMipLevel);
+      faceCloudRT.dispose();
+      cubeRT.dispose();
+      equirectRT.dispose();
+      hdrFaceMat.dispose();
+      equirectMat.dispose();
+      triGeom.dispose();
+    }
+
+    return outFloat;
   }
 
   public updateParams(next: RenderParams): void {

@@ -182,6 +182,7 @@ export async function exportSkyHDRI(
 ): Promise<{ filename: string; bytes: number; peakLuminance: number }> {
   // Yield one paint tick so UI loading indicator updates before synchronous GPU readback
   await new Promise((r) => setTimeout(r, 30));
+  await engine.waitForHeroClouds();
   const linearRgba = engine.captureEquirectangularHDR(width, height, 4);
 
   let peakLuminance = 0;

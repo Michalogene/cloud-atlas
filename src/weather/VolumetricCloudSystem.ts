@@ -286,6 +286,24 @@ export class VolumetricCloudSystem {
     this.material.uniforms.uHeroClearRadius.value = Math.max(0, radiusKm);
   }
 
+  public getHdrRenderState(): { maxSteps: number; lightSteps: number; hdrEncodeScale: number; frameIndex: number } {
+    const u = this.material.uniforms;
+    return {
+      maxSteps: u.uMaxSteps.value as number,
+      lightSteps: u.uLightSteps.value as number,
+      hdrEncodeScale: u.uHdrEncodeScale.value as number,
+      frameIndex: u.uFrameIndex.value as number,
+    };
+  }
+
+  public setHdrRenderState(state: { maxSteps?: number; lightSteps?: number; hdrEncodeScale?: number; frameIndex?: number }): void {
+    const u = this.material.uniforms;
+    if (state.maxSteps !== undefined) u.uMaxSteps.value = state.maxSteps;
+    if (state.lightSteps !== undefined) u.uLightSteps.value = state.lightSteps;
+    if (state.hdrEncodeScale !== undefined) u.uHdrEncodeScale.value = state.hdrEncodeScale;
+    if (state.frameIndex !== undefined) u.uFrameIndex.value = state.frameIndex;
+  }
+
   public getDetailTexture(): THREE.Data3DTexture {
     return this.textures.detailTex;
   }

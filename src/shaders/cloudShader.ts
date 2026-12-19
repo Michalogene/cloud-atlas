@@ -233,6 +233,8 @@ uniform vec2 uGodRaysTexel;
 uniform float uSunScreenWeight;
 uniform float uViewportAspect;
 uniform float uCloudPresence;
+uniform float uLinearHdrExport;
+uniform float uSampleWeight;
 
 ${SHARED_MATH_GLSL}
 
@@ -336,7 +338,7 @@ vec3 computeSkyHDR(vec3 rd) {
 
   float mieWide = pow(max(cosSun, 0.0), mix(6.8, 4.0, uTurbidity * 0.45)) * 0.24 * uTurbidity;
   float mieCore = pow(max(cosSun, 0.0), 72.0) * 0.88;
-  float sunDisc = smoothstep(0.99948, 0.99988, cosSun) * 9.5;
+  float sunDisc = smoothstep(0.99948, 0.99988, cosSun) * mix(9.5, 28.0, uLinearHdrExport);
 
   float aboveHorizon = smoothstep(horizonRef - 0.012, horizonRef + 0.022, rd.y);
   sky += sunTint * (mieWide + (mieCore + sunDisc) * aboveHorizon) * sunVis;
@@ -640,7 +642,11 @@ vec3 acesFilmic(vec3 x) {
 }
 
 void main() {
-  vec4 cloudSample = texture(uCloudTex, vUv);
+  bool isHdrCubeFace = (uLinearHdrExport > 0.5);
+  vec2 sampleUv = isHdrCubeFace ? vec2(1.0 - vUv.x, 1.0 - vUv.y) : vUv;
+  vec2 sampleNdc = isHdrCubeFace ? (sampleUv * 2.0 - 1.0) : vNdc;
+
+  vec4 cloudSample = texture(uCloudTex, sampleUv);
   vec3 cloudHDR = cloudSample.rgb * uHdrDecodeScale;
   float transmittance = clamp(cloudSample.a, 0.0, 1.0);
 
@@ -648,10 +654,10 @@ void main() {
   vec3 finalHDR = cloudHDR;
   vec3 rd = vec3(0.0, 1.0, 0.0);
   bool needGround = (uSkyscapeMode > 0.5 && cameraPosition.y < 0.14);
-  bool needRays = (uSunScreenWeight > 0.002 && uCloudPresence > 0.002 && uSunDir.y > -0.045);
+  bool needRays = (!isHdrCubeFace && uSunScreenWeight > 0.002 && uCloudPresence > 0.002 && uSunDir.y > -0.045);
   float groundAlpha = 0.0;
   if (transmittance > 0.002 || needGround || needRays) {
-    vec4 viewPos = uInvProjection * vec4(vNdc, 1.0, 1.0);
+    vec4 viewPos = uInvProjection * vec4(sampleNdc, 1.0, 1.0);
     vec3 viewDir = normalize(viewPos.xyz / viewPos.w);
     rd = normalize((uCameraWorld * vec4(viewDir, 0.0)).xyz);
     if (transmittance > 0.002) {
@@ -669,12 +675,38 @@ void main() {
     }
   }
 
+  if (isHdrCubeFace) {
+    fragColor = vec4(max(finalHDR, vec3(0.0)) * uSampleWeight, uSampleWeight);
+    return;
+  }
+
   float vig = 1.0 - dot(vNdc, vNdc) * 0.038;
   vec3 mapped = acesFilmic(finalHDR * uExposure * vig);
   vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
 
   float dither = (ign(gl_FragCoord.xy) - 0.5) / 255.0;
   fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), 1.0);
+}
+`;
+
+// Seamless Linear HDR Cubemap -> 360x180 Equirectangular Reprojection Shader (for Radiance .hdr export)
+export const CUBE_TO_EQUIRECT_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+in vec2 vNdc;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform samplerCube uCubeTex;
+uniform float uInvEncodeScale;
+
+void main() {
+  float phi = (vUv.x - 0.5) * 6.28318530718;
+  float theta = (vUv.y - 0.5) * 3.14159265359;
+  float cosT = cos(theta);
+  vec3 rd = normalize(vec3(sin(phi) * cosT, sin(theta), -cos(phi) * cosT));
+  vec3 linearHdr = max(texture(uCubeTex, rd).rgb * uInvEncodeScale, vec3(0.0));
+  fragColor = vec4(linearHdr, 1.0);
 }
 `;
 

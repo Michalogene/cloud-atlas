@@ -350,6 +350,14 @@ export class HeroCloudField {
     if (this.coreReady) this.fadeIn = 1.0;
   }
 
+  public getHdrEncodeScale(): number {
+    return this.material.uniforms.uHdrEncodeScale.value as number;
+  }
+
+  public setHdrEncodeScale(scale: number): void {
+    this.material.uniforms.uHdrEncodeScale.value = scale;
+  }
+
   /**
    * Deterministically builds a non-overlapping 360° Poisson-disc layout of real fluid-simulated
    * hero clouds for the given seed & weather regime.
