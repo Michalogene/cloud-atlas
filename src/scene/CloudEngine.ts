@@ -44,9 +44,9 @@ const QUALITY_CONFIG: Record<
     skyFullScale: number;
   }
 > = {
-  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyFullScale: 0.78 },
-  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 68, skyLight: 4, skyFullScale: 1.0 },
-  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 92, skyLight: 5, skyFullScale: 1.0 },
+  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyFullScale: 0.56 },
+  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 68, skyLight: 4, skyFullScale: 0.74 },
+  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 92, skyLight: 5, skyFullScale: 0.88 },
 };
 
 // Bayer 2x2 interleaved sub-pixel scan order (1/4 rays per frame -> full 100% native resolution!)
@@ -1459,23 +1459,20 @@ export class CloudEngine {
     this.historyRTs[1].setSize(rtW, rtH);
     this.resolveMaterial.uniforms.uCloudRes.value.set(rtW, rtH);
 
-    // Skyscape: full native resolution reconstructed via 2x2 Bayer interleaved quarter-res raymarch!
-    // Cap long edge to 2560px so even 4K monitors stay blazingly fast while 1440p gets full 100% native pixels.
+    // Skyscape continuous sub-resolution volumetric RT + matched TAA history RTs (ZERO 2x2 Bayer checkerboard!)
     this.renderer.getDrawingBufferSize(this.tmpDrawSize);
     const maxEdge = Math.max(this.tmpDrawSize.x, this.tmpDrawSize.y, 1);
-    const capScale = maxEdge > 2560 ? 2560 / maxEdge : 1.0;
+    const capScale = maxEdge > 2200 ? 2200 / maxEdge : 1.0;
     const skyScale = quality.skyFullScale * capScale;
-    const skyFullW = Math.max(128, Math.round(this.tmpDrawSize.x * skyScale));
-    const skyFullH = Math.max(128, Math.round(this.tmpDrawSize.y * skyScale));
-    const skyQW = Math.max(64, Math.ceil(skyFullW / 2));
-    const skyQH = Math.max(64, Math.ceil(skyFullH / 2));
+    const skyW = Math.max(128, Math.round(this.tmpDrawSize.x * skyScale));
+    const skyH = Math.max(128, Math.round(this.tmpDrawSize.y * skyScale));
 
-    this.skyFullRes.set(skyFullW, skyFullH);
-    this.skyCloudRT.setSize(skyQW, skyQH);
-    this.skyHistoryRTs[0].setSize(skyFullW, skyFullH);
-    this.skyHistoryRTs[1].setSize(skyFullW, skyFullH);
-    this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyQW, skyQH);
-    this.skyResolveMaterial.uniforms.uFullRes.value.set(skyFullW, skyFullH);
+    this.skyFullRes.set(skyW, skyH);
+    this.skyCloudRT.setSize(skyW, skyH);
+    this.skyHistoryRTs[0].setSize(skyW, skyH);
+    this.skyHistoryRTs[1].setSize(skyW, skyH);
+    this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyW, skyH);
+    this.skyResolveMaterial.uniforms.uFullRes.value.set(skyW, skyH);
 
     this.historyValid = false;
 
