@@ -1,0 +1,1502 @@
+import * as THREE from 'three';
+import {
+  CLOUD_FRAGMENT_SHADER,
+  CLOUD_VERTEX_SHADER,
+  COMPOSITE_FRAGMENT_SHADER,
+  COMPOSITE_VERTEX_SHADER,
+  FULLSCREEN_VERTEX_SHADER,
+  RESOLVE_FRAGMENT_SHADER,
+} from '../shaders/cloudShader';
+import { SKYSCAPE_RESOLVE_FRAGMENT_SHADER } from '../shaders/skyscapeCloudShader';
+import {
+  AltitudePresetId,
+  CameraMode,
+  EngineStats,
+  QualityPreset,
+  RenderParams,
+  TimelapseSyncUpdate,
+  ViewMode,
+  VolumeEntry,
+  WEATHER_PRESETS,
+  getVolumeBoxScale,
+  getVolumeDims,
+} from '../types';
+import {
+  SKYSCAPE_DEPTH_RANGE_KM,
+  VolumetricCloudSystem,
+} from '../weather/VolumetricCloudSystem';
+import {
+  ALTITUDE_VIEW_PRESETS,
+  DynamicAtmosphereState,
+  evaluateWeatherAtmosphere,
+  evaluateWeatherTimelapse,
+} from '../weather/WeatherSystem';
+
+const QUALITY_CONFIG: Record<
+  QualityPreset,
+  {
+    primary: number;
+    light: number;
+    rtScale: number;
+    skySteps: number;
+    skyLight: number;
+    skyFullScale: number;
+  }
+> = {
+  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyFullScale: 0.78 },
+  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 68, skyLight: 4, skyFullScale: 1.0 },
+  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 92, skyLight: 5, skyFullScale: 1.0 },
+};
+
+// Bayer 2x2 interleaved sub-pixel scan order (1/4 rays per frame -> full 100% native resolution!)
+const BAYER_2X2: ReadonlyArray<readonly [number, number]> = [
+  [0, 0],
+  [1, 1],
+  [1, 0],
+  [0, 1],
+];
+
+const DEG2RAD = Math.PI / 180;
+const SINGLE_DEPTH_RANGE = 160.0;
+
+function createSeededRng(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Preserved for Single mode (.bin.gz Colab volumes)
+function createDetailWorleyTexture(size = 96): THREE.Data3DTexture {
+  const rng = createSeededRng(902107);
+  const periods = [4, 9, 17];
+  const grids = periods.map((p) => {
+    const arr = new Float32Array(p * p * p * 3);
+    for (let i = 0; i < arr.length; i++) {
+      arr[i] = 0.05 + rng() * 0.90;
+    }
+    return { p, arr };
+  });
+
+  const sampleInvertedWorley = (
+    u: number,
+    v: number,
+    w: number,
+    p: number,
+    grid: Float32Array
+  ): number => {
+    const sx = u * p;
+    const sy = v * p;
+    const sz = w * p;
+    const cx = Math.floor(sx);
+    const cy = Math.floor(sy);
+    const cz = Math.floor(sz);
+    const fx = sx - cx;
+    const fy = sy - cy;
+    const fz = sz - cz;
+
+    let minD2 = 4.0;
+    const p2 = p * p;
+
+    for (let dz = -1; dz <= 1; dz++) {
+      let nz = cz + dz;
+      if (nz < 0) nz += p;
+      else if (nz >= p) nz -= p;
+      const zOff = nz * p2;
+
+      for (let dy = -1; dy <= 1; dy++) {
+        let ny = cy + dy;
+        if (ny < 0) ny += p;
+        else if (ny >= p) ny -= p;
+        const yzOff = zOff + ny * p;
+
+        for (let dx = -1; dx <= 1; dx++) {
+          let nx = cx + dx;
+          if (nx < 0) nx += p;
+          else if (nx >= p) nx -= p;
+          const idx = (yzOff + nx) * 3;
+
+          const px = dx + grid[idx] - fx;
+          const py = dy + grid[idx + 1] - fy;
+          const pz = dz + grid[idx + 2] - fz;
+          const d2 = px * px + py * py + pz * pz;
+          if (d2 < minD2) minD2 = d2;
+        }
+      }
+    }
+
+    const raw = 1.0 - Math.sqrt(minD2);
+    const norm = Math.max(0, Math.min(1, (raw - 0.08) / 0.86));
+    return Math.pow(norm, 0.78);
+  };
+
+  const data = new Uint8Array(size * size * size * 4);
+  const invSize = 1 / size;
+  let ptr = 0;
+
+  for (let z = 0; z < size; z++) {
+    const w = (z + 0.5) * invSize;
+    for (let y = 0; y < size; y++) {
+      const v = (y + 0.5) * invSize;
+      for (let x = 0; x < size; x++) {
+        const u = (x + 0.5) * invSize;
+        const r = sampleInvertedWorley(u, v, w, grids[0].p, grids[0].arr);
+        const g = sampleInvertedWorley(u, v, w, grids[1].p, grids[1].arr);
+        const b = sampleInvertedWorley(u, v, w, grids[2].p, grids[2].arr);
+        data[ptr++] = Math.round(r * 255);
+        data[ptr++] = Math.round(g * 255);
+        data[ptr++] = Math.round(b * 255);
+        data[ptr++] = 255;
+      }
+    }
+  }
+
+  const tex = new THREE.Data3DTexture(data, size, size, size);
+  tex.format = THREE.RGBAFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.internalFormat = 'RGBA8';
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapR = THREE.RepeatWrapping;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+async function fetchAndDecompressVolume(url: string): Promise<Uint8Array<ArrayBuffer>> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Volume load failed (${response.status}): ${url}`);
+  }
+
+  const rawBuffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(rawBuffer);
+
+  const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (!isGzip) return bytes;
+
+  if (typeof DecompressionStream === 'undefined') {
+    throw new Error('Browser does not support DecompressionStream("gzip")');
+  }
+
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const decompressed = await new Response(stream).arrayBuffer();
+  return new Uint8Array(decompressed);
+}
+
+function createVolume3DTexture(
+  data: Uint8Array<ArrayBuffer>,
+  dims: [number, number, number]
+): THREE.Data3DTexture {
+  const [nx, ny, nz] = dims;
+  const expectedBytes = nx * ny * nz;
+  if (data.byteLength < expectedBytes) {
+    throw new Error(`Unexpected volume size: got ${data.byteLength}, expected ${expectedBytes}`);
+  }
+  const tex = new THREE.Data3DTexture(
+    data.byteLength === expectedBytes ? data : data.subarray(0, expectedBytes),
+    nx,
+    ny,
+    nz
+  );
+  tex.format = THREE.RedFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.internalFormat = 'R8';
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.wrapR = THREE.ClampToEdgeWrapping;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const DEFAULT_ORBIT_TARGET = new THREE.Vector3(0.0, 0.03, 0.0);
+const DEFAULT_ORBIT_YAW = 0.42;
+const DEFAULT_ORBIT_PITCH = -0.075;
+const DEFAULT_ORBIT_DIST = 2.25;
+
+export class CloudEngine {
+  private readonly canvas: HTMLCanvasElement;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly cloudScene: THREE.Scene;
+  private readonly resolveScene: THREE.Scene;
+  private readonly skyResolveScene: THREE.Scene;
+  private readonly compositeScene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+
+  private readonly cloudRT: THREE.WebGLRenderTarget;
+  private readonly historyRTs: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  private readonly skyCloudRT: THREE.WebGLRenderTarget;
+  private readonly skyHistoryRTs: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  private readonly skyFullRes = new THREE.Vector2(128, 128);
+  private readonly skySubPixelOffset = new THREE.Vector2(0, 0);
+  private readonly hdrEncodeScale: number;
+  private historyIdx = 0;
+  private historyValid = false;
+  private frameIndex = 0;
+  private skyFrameCounter = 0;
+  private paramMotion = 0;
+
+  // Single-volume mode resources (preserved intact; detailTexture created lazily on first Single use)
+  private readonly sharedBoxGeom: THREE.BoxGeometry;
+  private readonly cloudMaterial: THREE.ShaderMaterial;
+  private readonly cloudMesh: THREE.Mesh;
+  private detailTexture: THREE.Data3DTexture | null = null;
+  private volumeTexture: THREE.Data3DTexture | null = null;
+
+  // Game-ready continuous Skyscape volumetric weather subsystem
+  private readonly skyscapeSystem: VolumetricCloudSystem;
+  private currentSkyAtm: DynamicAtmosphereState;
+  private timelapseStormOverride: number | undefined = undefined;
+  private timelapseEmitAccum = 0.0;
+  private readonly onTimelapseSync?: (update: TimelapseSyncUpdate) => void;
+
+  // Post-processing passes (Temporal Reprojection + 2x2 Skyscape Reconstruct + Physical Sky Composite)
+  private readonly resolveMaterial: THREE.ShaderMaterial;
+  private readonly skyResolveMaterial: THREE.ShaderMaterial;
+  private readonly compositeMaterial: THREE.ShaderMaterial;
+  private readonly resolveMesh: THREE.Mesh;
+  private readonly skyResolveMesh: THREE.Mesh;
+  private readonly compositeMesh: THREE.Mesh;
+
+  private params: RenderParams;
+  private activeResolution: [number, number, number] = [256, 240, 192];
+  private isLoading = false;
+  private lastError: string | null = null;
+  private loadToken = 0;
+
+  // Single-mode Orbit camera state
+  private homeOrbitTarget = DEFAULT_ORBIT_TARGET.clone();
+  private homeOrbitYaw = DEFAULT_ORBIT_YAW;
+  private homeOrbitPitch = DEFAULT_ORBIT_PITCH;
+  private homeOrbitDist = DEFAULT_ORBIT_DIST;
+
+  private orbitTarget = DEFAULT_ORBIT_TARGET.clone();
+  private orbitTargetGoal = DEFAULT_ORBIT_TARGET.clone();
+  private orbitYaw = DEFAULT_ORBIT_YAW;
+  private orbitYawGoal = DEFAULT_ORBIT_YAW;
+  private orbitPitch = DEFAULT_ORBIT_PITCH;
+  private orbitPitchGoal = DEFAULT_ORBIT_PITCH;
+  private orbitDist = DEFAULT_ORBIT_DIST;
+  private orbitDistGoal = DEFAULT_ORBIT_DIST;
+  private singleMinOrbitDist = 0.72;
+
+  // Skyscape free-altitude look/orbit state (1 unit = 1 km)
+  private skyCamPos = new THREE.Vector3(0, ALTITUDE_VIEW_PRESETS.below.altitudeKm, 0);
+  private skyCamPosGoal = new THREE.Vector3(0, ALTITUDE_VIEW_PRESETS.below.altitudeKm, 0);
+  private skyLookYaw = ALTITUDE_VIEW_PRESETS.below.yawRad;
+  private skyLookYawGoal = ALTITUDE_VIEW_PRESETS.below.yawRad;
+  private skyLookPitch = ALTITUDE_VIEW_PRESETS.below.pitchRad;
+  private skyLookPitchGoal = ALTITUDE_VIEW_PRESETS.below.pitchRad;
+  private skyscapeFov = ALTITUDE_VIEW_PRESETS.below.fov;
+  private skyscapeFovGoal = ALTITUDE_VIEW_PRESETS.below.fov;
+
+  // Fly mode state (shared by Single & Skyscape, with mode-calibrated speeds)
+  private flyPos = new THREE.Vector3();
+  private flyVel = new THREE.Vector3();
+  private flyYaw = 0;
+  private flyPitch = 0;
+  private flyYawGoal = 0;
+  private flyPitchGoal = 0;
+
+  private readonly prevViewProj = new THREE.Matrix4();
+  private readonly prevCamPos = new THREE.Vector3();
+  private readonly prevCamQuat = new THREE.Quaternion();
+
+  private keys = new Set<string>();
+  private draggingButton: number | null = null;
+  private lastPointerX = 0;
+  private lastPointerY = 0;
+
+  private rafId = 0;
+  private lastTime = 0;
+  private simTime = 0;
+  private fpsFrames = 0;
+  private fpsAccum = 0;
+  private currentFps = 60;
+  private currentGpuMs: number | null = null;
+  private currentCpuMs = 0.2;
+  private disposed = false;
+  private readonly onStats?: (stats: EngineStats) => void;
+
+  // Non-blocking WebGL2 GPU timer query ring (zero pipeline stalls; graceful fallback when unavailable)
+  private readonly gpuTimerExt: { TIME_ELAPSED_EXT: number; GPU_DISJOINT_EXT: number } | null;
+  private readonly gpuQueries: WebGLQuery[] = [];
+  private gpuQueryActive = false;
+
+  private readonly tmpForward = new THREE.Vector3();
+  private readonly tmpRight = new THREE.Vector3();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpMove = new THREE.Vector3();
+  private readonly tmpSunDir = new THREE.Vector3();
+  private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly tmpDrawSize = new THREE.Vector2();
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    initialParams: RenderParams,
+    onStats?: (stats: EngineStats) => void,
+    onTimelapseSync?: (update: TimelapseSyncUpdate) => void
+  ) {
+    this.canvas = canvas;
+    this.params = { ...initialParams };
+    this.onStats = onStats;
+    this.onTimelapseSync = onTimelapseSync;
+
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: false,
+      alpha: false,
+      depth: false,
+      stencil: false,
+      powerPreference: 'high-performance',
+    });
+
+    if (!this.renderer.capabilities.isWebGL2) {
+      throw new Error('WebGL2 is required for 3D volumetric cloud rendering.');
+    }
+
+    this.renderer.autoClear = false;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    this.gpuTimerExt = gl.getExtension('EXT_disjoint_timer_query_webgl2') as {
+      TIME_ELAPSED_EXT: number;
+      GPU_DISJOINT_EXT: number;
+    } | null;
+
+    this.cloudScene = new THREE.Scene();
+    this.resolveScene = new THREE.Scene();
+    this.skyResolveScene = new THREE.Scene();
+    this.compositeScene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(46, 1, 0.01, 320);
+    this.camera.matrixAutoUpdate = true;
+
+    const look = WEATHER_PRESETS[initialParams.preset];
+    const quality = QUALITY_CONFIG[initialParams.quality];
+
+    const supportsHalfFloatRT =
+      this.renderer.extensions.has('EXT_color_buffer_float') ||
+      this.renderer.extensions.has('EXT_color_buffer_half_float');
+    const rtType = supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    this.hdrEncodeScale = supportsHalfFloatRT ? 1.0 : 0.2;
+    const hdrDecodeScale = supportsHalfFloatRT ? 1.0 : 5.0;
+
+    this.cloudRT = new THREE.WebGLRenderTarget(128, 128, {
+      count: 2,
+      format: THREE.RGBAFormat,
+      type: rtType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+    this.cloudRT.textures[1].minFilter = THREE.NearestFilter;
+    this.cloudRT.textures[1].magFilter = THREE.NearestFilter;
+
+    const historyOpts = {
+      format: THREE.RGBAFormat,
+      type: rtType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    };
+    this.historyRTs = [
+      new THREE.WebGLRenderTarget(128, 128, historyOpts),
+      new THREE.WebGLRenderTarget(128, 128, historyOpts),
+    ];
+
+    // Dedicated quarter-res raymarch RT + full-res history RTs for 2x2 interleaved Skyscape reconstruction
+    this.skyCloudRT = new THREE.WebGLRenderTarget(64, 64, {
+      count: 2,
+      format: THREE.RGBAFormat,
+      type: rtType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+    this.skyCloudRT.textures[1].minFilter = THREE.NearestFilter;
+    this.skyCloudRT.textures[1].magFilter = THREE.NearestFilter;
+    this.skyHistoryRTs = [
+      new THREE.WebGLRenderTarget(128, 128, historyOpts),
+      new THREE.WebGLRenderTarget(128, 128, historyOpts),
+    ];
+
+    // Single-mode resources (detailTexture generated lazily to save ~350ms boot CPU & 3.5MB VRAM in Skyscape!)
+    const emptyData = new Uint8Array([0]);
+    this.volumeTexture = createVolume3DTexture(emptyData, [1, 1, 1]);
+    const placeholderDetail = createVolume3DTexture(new Uint8Array([128]), [1, 1, 1]);
+    this.sharedBoxGeom = new THREE.BoxGeometry(1, 1, 1);
+
+    this.cloudMaterial = this.createSingleCloudMaterial(this.volumeTexture, placeholderDetail);
+    this.cloudMaterial.uniforms.uPrimarySteps.value = quality.primary;
+    this.cloudMaterial.uniforms.uLightSteps.value = quality.light;
+    if (initialParams.viewMode === 'single') {
+      this.ensureSingleDetailTexture();
+    }
+
+    this.cloudMesh = new THREE.Mesh(this.sharedBoxGeom, this.cloudMaterial);
+    this.cloudMesh.scale.set(2.25, 1.45, 1.65);
+    this.cloudMesh.frustumCulled = false;
+    this.cloudScene.add(this.cloudMesh);
+
+    // Game-ready continuous Skyscape volumetric system (GPU-baked textures < 25ms)
+    this.skyscapeSystem = new VolumetricCloudSystem(this.renderer, this.hdrEncodeScale);
+    this.currentSkyAtm = evaluateWeatherAtmosphere({
+      regime: initialParams.weatherRegime,
+      timeOfDay: initialParams.timeOfDay,
+      coverage: initialParams.coverage,
+      breaks: initialParams.breaks,
+      cloudType: initialParams.cloudType,
+    });
+
+    const makeFullscreenTri = () => {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute(
+        'position',
+        new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)
+      );
+      return g;
+    };
+
+    this.resolveMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: RESOLVE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uCurrentCloud: { value: this.cloudRT.textures[0] },
+        uCurrentDepth: { value: this.cloudRT.textures[1] },
+        uHistoryCloud: { value: this.historyRTs[0].texture },
+        uCloudRes: { value: new THREE.Vector2(128, 128) },
+        uInvProjection: { value: new THREE.Matrix4() },
+        uCameraWorld: { value: new THREE.Matrix4() },
+        uPrevViewProj: { value: new THREE.Matrix4() },
+        uMotionFactor: { value: 0.0 },
+        uHistoryReset: { value: 1.0 },
+        uDepthRange: {
+          value: initialParams.viewMode === 'skyscape' ? SKYSCAPE_DEPTH_RANGE_KM : SINGLE_DEPTH_RANGE,
+        },
+      },
+    });
+    this.resolveMesh = new THREE.Mesh(makeFullscreenTri(), this.resolveMaterial);
+    this.resolveMesh.frustumCulled = false;
+    this.resolveScene.add(this.resolveMesh);
+
+    this.skyResolveMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: SKYSCAPE_RESOLVE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uCurrentCloud: { value: this.skyCloudRT.textures[0] },
+        uCurrentDepth: { value: this.skyCloudRT.textures[1] },
+        uHistoryCloud: { value: this.skyHistoryRTs[0].texture },
+        uQuarterRes: { value: new THREE.Vector2(64, 64) },
+        uFullRes: { value: new THREE.Vector2(128, 128) },
+        uSubPixelCoord: { value: new THREE.Vector2(0, 0) },
+        uWindDelta: { value: new THREE.Vector2(0, 0) },
+        uInvProjection: { value: new THREE.Matrix4() },
+        uCameraWorld: { value: new THREE.Matrix4() },
+        uPrevViewProj: { value: new THREE.Matrix4() },
+        uMotionFactor: { value: 0.0 },
+        uHistoryReset: { value: 1.0 },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
+      },
+    });
+    this.skyResolveMesh = new THREE.Mesh(makeFullscreenTri(), this.skyResolveMaterial);
+    this.skyResolveMesh.frustumCulled = false;
+    this.skyResolveScene.add(this.skyResolveMesh);
+
+    this.compositeMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: COMPOSITE_VERTEX_SHADER,
+      fragmentShader: COMPOSITE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uCloudTex: { value: this.historyRTs[1].texture },
+        uHdrDecodeScale: { value: hdrDecodeScale },
+        uInvProjection: { value: new THREE.Matrix4() },
+        uCameraWorld: { value: new THREE.Matrix4() },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5) },
+        uSunColor: { value: new THREE.Vector3(...look.sunColor) },
+        uSkyZenith: { value: new THREE.Vector3(...look.skyZenith) },
+        uSkyHorizon: { value: new THREE.Vector3(...look.skyHorizon) },
+        uGroundColor: { value: new THREE.Vector3(...look.groundColor) },
+        uTurbidity: { value: look.turbidity },
+        uOvercast: { value: look.overcast },
+        uExposure: { value: look.exposure },
+        uSkyscapeMode: { value: initialParams.viewMode === 'skyscape' ? 1.0 : 0.0 },
+        uCirrusAmount: { value: 0.65 },
+        uStorminess: { value: 0.0 },
+      },
+    });
+    this.compositeMesh = new THREE.Mesh(makeFullscreenTri(), this.compositeMaterial);
+    this.compositeMesh.frustumCulled = false;
+    this.compositeScene.add(this.compositeMesh);
+
+    if (initialParams.viewMode === 'skyscape') {
+      this.applySkyscapeCamera();
+    } else {
+      this.applySingleOrbitToCamera();
+    }
+
+    this.syncUniforms();
+    this.handleResize();
+    this.bindEvents();
+
+    this.lastTime = performance.now();
+    this.rafId = requestAnimationFrame(this.tick);
+  }
+
+  private ensureSingleDetailTexture(): void {
+    if (this.detailTexture) return;
+    const prevPlaceholder = this.cloudMaterial.uniforms.uDetailVolume.value as THREE.Data3DTexture | null;
+    this.detailTexture = createDetailWorleyTexture(96);
+    this.cloudMaterial.uniforms.uDetailVolume.value = this.detailTexture;
+    if (prevPlaceholder && prevPlaceholder !== this.detailTexture) {
+      prevPlaceholder.dispose();
+    }
+  }
+
+  private createSingleCloudMaterial(
+    volTex: THREE.Data3DTexture,
+    detailTex: THREE.Data3DTexture
+  ): THREE.ShaderMaterial {
+    const look = WEATHER_PRESETS[this.params.preset];
+    const quality = QUALITY_CONFIG[this.params.quality];
+    return new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: CLOUD_VERTEX_SHADER,
+      fragmentShader: CLOUD_FRAGMENT_SHADER,
+      side: THREE.BackSide,
+      depthTest: false,
+      depthWrite: false,
+      transparent: false,
+      blending: THREE.NoBlending,
+      uniforms: {
+        uVolume: { value: volTex },
+        uDetailVolume: { value: detailTex },
+        uInvModel: { value: new THREE.Matrix4() },
+        uBoxHalf: { value: new THREE.Vector3(1.125, 0.725, 0.825) },
+        uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
+        uAerialScale: { value: 0.044 },
+        uZoomScale: { value: 1.0 },
+        uDensity: { value: this.params.density },
+        uDetail: { value: this.params.detail },
+        uDetailFreq: { value: this.params.detailFreq },
+        uWispyShear: { value: this.params.wispyShear },
+        uTime: { value: 0.0 },
+        uFrameIndex: { value: 0 },
+        uPrimarySteps: { value: quality.primary },
+        uLightSteps: { value: quality.light },
+        uHdrEncodeScale: { value: this.hdrEncodeScale },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5) },
+        uSunColor: { value: new THREE.Vector3(...look.sunColor) },
+        uSunIntensity: { value: look.sunIntensity },
+        uSkyZenith: { value: new THREE.Vector3(...look.skyZenith) },
+        uSkyHorizon: { value: new THREE.Vector3(...look.skyHorizon) },
+        uAmbientTop: { value: new THREE.Vector3(...look.ambientTop) },
+        uAmbientBottom: { value: new THREE.Vector3(...look.ambientBottom) },
+        uOvercast: { value: look.overcast },
+        uOpacityScale: { value: 1.0 },
+        uLightningIntensity: { value: 0.0 },
+        uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
+      },
+    });
+  }
+
+  public async loadVolume(entry: VolumeEntry): Promise<void> {
+    const token = ++this.loadToken;
+    this.isLoading = true;
+    this.lastError = null;
+    this.emitStats();
+
+    try {
+      const data = await fetchAndDecompressVolume(entry.url);
+      if (this.disposed || token !== this.loadToken) return;
+
+      const dims = getVolumeDims(entry);
+      const tex = createVolume3DTexture(data, dims);
+
+      if (this.volumeTexture) {
+        this.volumeTexture.dispose();
+      }
+      this.volumeTexture = tex;
+      this.cloudMaterial.uniforms.uVolume.value = tex;
+      this.ensureSingleDetailTexture();
+
+      const [sx, sy, sz] = getVolumeBoxScale(entry);
+      this.cloudMesh.scale.set(sx, sy, sz);
+      this.cloudMaterial.uniforms.uBoxHalf.value.set(sx * 0.5, sy * 0.5, sz * 0.5);
+      this.cloudMaterial.uniforms.uInvModel.value.identity();
+      this.activeResolution = dims;
+      this.historyValid = false;
+
+      const prof = entry.shaderProfile;
+      const maxSpan = Math.max(sx, sy, sz);
+      this.singleMinOrbitDist = Math.max(0.58, Math.min(sx, sy, sz) * 0.42);
+      this.homeOrbitTarget.copy(DEFAULT_ORBIT_TARGET);
+      this.homeOrbitDist = prof?.cameraDistance ?? Math.max(2.15, maxSpan * 1.05);
+      this.homeOrbitPitch =
+        prof?.cameraElevation !== undefined ? prof.cameraElevation * DEG2RAD : DEFAULT_ORBIT_PITCH;
+      this.homeOrbitYaw =
+        prof?.cameraAzimuth !== undefined ? prof.cameraAzimuth * DEG2RAD : DEFAULT_ORBIT_YAW;
+
+      if (this.params.viewMode === 'single' && this.params.cameraMode === 'orbit') {
+        this.orbitTargetGoal.copy(this.homeOrbitTarget);
+        this.orbitDistGoal = this.homeOrbitDist;
+        this.orbitPitchGoal = this.homeOrbitPitch;
+        this.orbitYawGoal = this.homeOrbitYaw;
+      }
+
+      this.isLoading = false;
+      this.emitStats();
+    } catch (err) {
+      if (this.disposed || token !== this.loadToken) return;
+      this.isLoading = false;
+      this.lastError = err instanceof Error ? err.message : 'Failed to load cloud volume';
+      this.emitStats();
+    }
+  }
+
+  /**
+   * Jump smoothly (or snap) to an aviation altitude preset in Skyscape mode:
+   *  - 'below'  : ~320 m under the cloud deck looking up/across
+   *  - 'inside' : ~2.65 km right inside the volumetric cloud layer / near a hole canyon
+   *  - 'above'  : ~5.55 km cruising above the 3D sea of clouds
+   */
+  public setAltitudePreset(presetId: AltitudePresetId, immediate = false): void {
+    const p = ALTITUDE_VIEW_PRESETS[presetId];
+    const targetX = presetId === 'inside' ? this.skyCamPosGoal.x : this.skyCamPosGoal.x;
+    const targetZ = presetId === 'inside' ? this.skyCamPosGoal.z : this.skyCamPosGoal.z;
+
+    this.skyCamPosGoal.set(targetX, p.altitudeKm, targetZ);
+    this.skyLookYawGoal = p.yawRad;
+    this.skyLookPitchGoal = p.pitchRad;
+    this.skyscapeFovGoal = p.fov;
+
+    if (this.params.cameraMode === 'fly' || immediate) {
+      this.skyCamPos.copy(this.skyCamPosGoal);
+      this.skyLookYaw = this.skyLookYawGoal;
+      this.skyLookPitch = this.skyLookPitchGoal;
+      this.skyscapeFov = this.skyscapeFovGoal;
+      this.camera.fov = this.skyscapeFov;
+      this.camera.updateProjectionMatrix();
+      this.applySkyscapeCamera();
+      this.syncFlyFromCamera();
+      this.historyValid = false;
+    } else {
+      this.paramMotion = 1.0;
+    }
+    this.emitStats();
+  }
+
+  /**
+   * Programmatic camera pose helper (useful for external game integration or cinematic viewpoints).
+   */
+  public setCameraPose(
+    pos: [number, number, number],
+    yawRad: number,
+    pitchRad: number,
+    fov = 58
+  ): void {
+    this.skyCamPos.set(pos[0], pos[1], pos[2]);
+    this.skyCamPosGoal.copy(this.skyCamPos);
+    this.skyLookYaw = this.skyLookYawGoal = yawRad;
+    this.skyLookPitch = this.skyLookPitchGoal = THREE.MathUtils.clamp(pitchRad, -1.48, 1.48);
+    this.skyscapeFov = this.skyscapeFovGoal = fov;
+    this.camera.fov = fov;
+    this.camera.updateProjectionMatrix();
+    this.applySkyscapeCamera();
+    this.syncFlyFromCamera();
+    this.historyValid = false;
+    this.emitStats();
+  }
+
+  public updateParams(next: RenderParams): void {
+    const prev = this.params;
+    const regimeChanged = prev.weatherRegime !== next.weatherRegime;
+    const manualTimelapseScrub =
+      !next.timelapsePlaying && Math.abs(prev.timelapseProgress - next.timelapseProgress) > 1e-4;
+
+    if (regimeChanged) {
+      this.timelapseStormOverride = undefined;
+    } else if (manualTimelapseScrub) {
+      this.timelapseStormOverride = evaluateWeatherTimelapse(next.timelapseProgress).storminess;
+    } else if (!next.timelapsePlaying && prev.timelapsePlaying) {
+      // Keep current storminess smoothly until user picks a new regime
+    }
+
+    const visualChanged =
+      prev.viewMode !== next.viewMode ||
+      prev.preset !== next.preset ||
+      regimeChanged ||
+      Math.abs(prev.timeOfDay - next.timeOfDay) > 0.01 ||
+      Math.abs(prev.coverage - next.coverage) > 0.004 ||
+      Math.abs(prev.breaks - next.breaks) > 0.004 ||
+      Math.abs(prev.cloudType - next.cloudType) > 0.004 ||
+      prev.sunElevation !== next.sunElevation ||
+      prev.sunAzimuth !== next.sunAzimuth ||
+      prev.density !== next.density ||
+      prev.detail !== next.detail ||
+      prev.detailFreq !== next.detailFreq ||
+      prev.wispyShear !== next.wispyShear;
+
+    const prevViewMode: ViewMode = prev.viewMode;
+    const prevScale = prev.resolutionScale;
+    const prevQuality = prev.quality;
+    const prevMode = prev.cameraMode;
+    this.params = { ...next };
+
+    if (prevViewMode !== next.viewMode) {
+      this.historyValid = false;
+      if (next.viewMode === 'skyscape') {
+        this.camera.near = 0.002;
+        this.camera.far = 600.0;
+        this.camera.fov = this.skyscapeFov;
+        this.camera.updateProjectionMatrix();
+        this.applySkyscapeCamera();
+        if (next.cameraMode === 'fly') {
+          this.syncFlyFromCamera();
+        }
+      } else {
+        this.camera.near = 0.01;
+        this.camera.far = 320.0;
+        this.camera.fov = 46;
+        this.camera.updateProjectionMatrix();
+        if (next.cameraMode === 'orbit') {
+          this.orbitTargetGoal.copy(this.homeOrbitTarget);
+          this.orbitDistGoal = this.homeOrbitDist;
+          this.orbitPitchGoal = this.homeOrbitPitch;
+          this.orbitYawGoal = this.homeOrbitYaw;
+          this.applySingleOrbitToCamera();
+        } else {
+          this.applySingleOrbitToCamera();
+          this.syncFlyFromCamera();
+        }
+      }
+      this.emitStats();
+    }
+
+    if (visualChanged) {
+      this.paramMotion = 1.0;
+    }
+
+    if (prevMode !== next.cameraMode) {
+      this.switchCameraMode(next.cameraMode);
+    }
+
+    this.syncUniforms();
+    if (prevScale !== next.resolutionScale || prevQuality !== next.quality) {
+      this.handleResize();
+    }
+  }
+
+  public resetCamera(): void {
+    if (this.params.viewMode === 'skyscape') {
+      this.skyCamPosGoal.set(0, ALTITUDE_VIEW_PRESETS.below.altitudeKm, 0);
+      this.skyLookYawGoal = ALTITUDE_VIEW_PRESETS.below.yawRad;
+      this.skyLookPitchGoal = ALTITUDE_VIEW_PRESETS.below.pitchRad;
+      this.skyscapeFovGoal = ALTITUDE_VIEW_PRESETS.below.fov;
+      if (this.params.cameraMode === 'fly') {
+        this.skyCamPos.copy(this.skyCamPosGoal);
+        this.skyLookYaw = this.skyLookYawGoal;
+        this.skyLookPitch = this.skyLookPitchGoal;
+        this.applySkyscapeCamera();
+        this.syncFlyFromCamera();
+      }
+    } else {
+      this.orbitTargetGoal.copy(this.homeOrbitTarget);
+      this.orbitYawGoal = this.homeOrbitYaw;
+      this.orbitPitchGoal = this.homeOrbitPitch;
+      this.orbitDistGoal = this.homeOrbitDist;
+      if (this.params.cameraMode === 'fly') {
+        this.orbitTarget.copy(this.orbitTargetGoal);
+        this.orbitYaw = this.orbitYawGoal;
+        this.orbitPitch = this.orbitPitchGoal;
+        this.orbitDist = this.orbitDistGoal;
+        this.applySingleOrbitToCamera();
+        this.syncFlyFromCamera();
+      }
+    }
+    this.historyValid = false;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    cancelAnimationFrame(this.rafId);
+    this.unbindEvents();
+
+    this.skyscapeSystem.dispose();
+    if (this.volumeTexture) {
+      this.volumeTexture.dispose();
+      this.volumeTexture = null;
+    }
+    if (this.detailTexture) {
+      this.detailTexture.dispose();
+      this.detailTexture = null;
+    } else {
+      const placeholder = this.cloudMaterial.uniforms.uDetailVolume.value as THREE.Data3DTexture | null;
+      placeholder?.dispose();
+    }
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    for (const q of this.gpuQueries) {
+      gl.deleteQuery(q);
+    }
+    this.gpuQueries.length = 0;
+    this.cloudRT.dispose();
+    this.historyRTs[0].dispose();
+    this.historyRTs[1].dispose();
+    this.skyCloudRT.dispose();
+    this.skyHistoryRTs[0].dispose();
+    this.skyHistoryRTs[1].dispose();
+    this.sharedBoxGeom.dispose();
+    this.cloudMaterial.dispose();
+    this.resolveMesh.geometry.dispose();
+    this.resolveMaterial.dispose();
+    this.skyResolveMesh.geometry.dispose();
+    this.skyResolveMaterial.dispose();
+    this.compositeMesh.geometry.dispose();
+    this.compositeMaterial.dispose();
+    this.renderer.dispose();
+  }
+
+  private syncUniforms(): void {
+    const quality = QUALITY_CONFIG[this.params.quality];
+    const isSkyscape = this.params.viewMode === 'skyscape';
+
+    const singleLook = WEATHER_PRESETS[this.params.preset];
+    if (isSkyscape) {
+      this.currentSkyAtm = evaluateWeatherAtmosphere(
+        {
+          regime: this.params.weatherRegime,
+          timeOfDay: this.params.timeOfDay,
+          coverage: this.params.coverage,
+          breaks: this.params.breaks,
+          cloudType: this.params.cloudType,
+        },
+        this.timelapseStormOverride
+      );
+    }
+
+    const sunElevDeg = isSkyscape
+      ? this.currentSkyAtm.sunElevationDeg
+      : this.params.sunElevation;
+    const sunAzDeg = isSkyscape
+      ? this.currentSkyAtm.sunAzimuthDeg
+      : this.params.sunAzimuth;
+    const el = sunElevDeg * DEG2RAD;
+    const az = sunAzDeg * DEG2RAD;
+    this.tmpSunDir
+      .set(Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az))
+      .normalize();
+
+    const activeLook = isSkyscape ? this.currentSkyAtm : singleLook;
+
+    if (isSkyscape) {
+      // Dirty-flagged Skyscape atmosphere sync (zero per-frame redundant uniform uploads!)
+      this.skyscapeSystem.syncAtmosphere({
+        atmosphere: this.currentSkyAtm,
+        sunDir: this.tmpSunDir,
+        density: this.params.density,
+        detail: this.params.detail,
+        quality: {
+          maxSteps: quality.skySteps,
+          lightSteps: quality.skyLight,
+        },
+      });
+    } else {
+      // Single-mode cloud uniforms (100% preserved)
+      this.ensureSingleDetailTexture();
+      const cu = this.cloudMaterial.uniforms;
+      cu.uSunDir.value.copy(this.tmpSunDir);
+      cu.uSunColor.value.set(...singleLook.sunColor);
+      cu.uSunIntensity.value = singleLook.sunIntensity;
+      cu.uSkyZenith.value.set(...singleLook.skyZenith);
+      cu.uSkyHorizon.value.set(...singleLook.skyHorizon);
+      cu.uAmbientTop.value.set(...singleLook.ambientTop);
+      cu.uAmbientBottom.value.set(...singleLook.ambientBottom);
+      cu.uOvercast.value = singleLook.overcast;
+      cu.uDensity.value = this.params.density;
+      cu.uDetail.value = this.params.detail;
+      cu.uDetailFreq.value = this.params.detailFreq;
+      cu.uWispyShear.value = this.params.wispyShear;
+      cu.uPrimarySteps.value = quality.primary;
+      cu.uLightSteps.value = quality.light;
+      cu.uOpacityScale.value = 1.0;
+    }
+
+    // Temporal resolve depth range
+    this.resolveMaterial.uniforms.uDepthRange.value = isSkyscape
+      ? SKYSCAPE_DEPTH_RANGE_KM
+      : SINGLE_DEPTH_RANGE;
+
+    // Full-screen atmospheric sky & composite uniforms
+    const su = this.compositeMaterial.uniforms;
+    su.uSunDir.value.copy(this.tmpSunDir);
+    su.uSunColor.value.set(...activeLook.sunColor);
+    su.uSkyZenith.value.set(...activeLook.skyZenith);
+    su.uSkyHorizon.value.set(...activeLook.skyHorizon);
+    su.uGroundColor.value.set(...activeLook.groundColor);
+    su.uTurbidity.value = activeLook.turbidity;
+    su.uOvercast.value = activeLook.overcast;
+    su.uExposure.value = activeLook.exposure;
+    su.uSkyscapeMode.value = isSkyscape ? 1.0 : 0.0;
+    su.uCirrusAmount.value = 0.65;
+    su.uStorminess.value = isSkyscape ? this.currentSkyAtm.storminess : 0.0;
+  }
+
+  private switchCameraMode(mode: CameraMode): void {
+    this.keys.clear();
+    if (mode === 'fly') {
+      this.syncFlyFromCamera();
+    } else if (this.params.viewMode === 'skyscape') {
+      this.skyCamPos.copy(this.camera.position);
+      this.skyCamPosGoal.copy(this.camera.position);
+      this.tmpEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+      this.skyLookYaw = this.skyLookYawGoal = this.tmpEuler.y;
+      this.skyLookPitch = this.skyLookPitchGoal = THREE.MathUtils.clamp(
+        this.tmpEuler.x,
+        -1.45,
+        1.45
+      );
+    } else {
+      this.camera.getWorldDirection(this.tmpForward);
+      const dist = Math.max(0.5, Math.min(4.5, this.camera.position.length()));
+      this.orbitTarget.copy(this.camera.position).addScaledVector(this.tmpForward, dist);
+      this.orbitTargetGoal.copy(this.orbitTarget);
+
+      const offset = this.camera.position.clone().sub(this.orbitTarget);
+      this.orbitDist = this.orbitDistGoal = Math.max(0.15, Math.min(9.0, offset.length()));
+      this.orbitPitch = this.orbitPitchGoal = Math.asin(
+        THREE.MathUtils.clamp(offset.y / this.orbitDist, -0.99, 0.99)
+      );
+      this.orbitYaw = this.orbitYawGoal = Math.atan2(offset.x, offset.z);
+    }
+  }
+
+  private syncFlyFromCamera(): void {
+    this.flyPos.copy(this.camera.position);
+    this.flyVel.set(0, 0, 0);
+    this.tmpEuler.setFromQuaternion(this.camera.quaternion, 'YXZ');
+    this.flyYaw = this.flyYawGoal = this.tmpEuler.y;
+    this.flyPitch = this.flyPitchGoal = THREE.MathUtils.clamp(this.tmpEuler.x, -1.48, 1.48);
+  }
+
+  private applySingleOrbitToCamera(): void {
+    const cosP = Math.cos(this.orbitPitch);
+    const x = this.orbitTarget.x + this.orbitDist * cosP * Math.sin(this.orbitYaw);
+    const y = this.orbitTarget.y + this.orbitDist * Math.sin(this.orbitPitch);
+    const z = this.orbitTarget.z + this.orbitDist * cosP * Math.cos(this.orbitYaw);
+    this.camera.position.set(x, y, z);
+    this.camera.lookAt(this.orbitTarget);
+  }
+
+  private applySkyscapeCamera(): void {
+    this.camera.position.copy(this.skyCamPos);
+    this.tmpEuler.set(this.skyLookPitch, this.skyLookYaw, 0, 'YXZ');
+    this.camera.quaternion.setFromEuler(this.tmpEuler);
+  }
+
+  private advanceDynamicWeather(dt: number): void {
+    if (this.params.viewMode !== 'skyscape') return;
+
+    // 1. Continuous Weather Timelapse (Clear -> Growing Cumulus -> Broken Holes -> Dense Overcast)
+    if (this.params.timelapsePlaying) {
+      const cycleRate = 0.036 * this.params.timelapseSpeed; // ~28s full cycle at 1.0x
+      const nextProgress = (this.params.timelapseProgress + dt * cycleRate) % 1.0;
+      const sample = evaluateWeatherTimelapse(nextProgress);
+
+      this.params.timelapseProgress = nextProgress;
+      this.params.coverage = sample.coverage;
+      this.params.breaks = sample.breaks;
+      this.params.cloudType = sample.cloudType;
+      this.timelapseStormOverride = sample.storminess;
+      if (this.params.timelapseSyncSun) {
+        this.params.timeOfDay = sample.timeOfDay;
+      }
+
+      this.syncUniforms();
+      this.paramMotion = Math.max(this.paramMotion, 0.32);
+
+      this.timelapseEmitAccum += dt;
+      if (this.onTimelapseSync && this.timelapseEmitAccum >= 0.14) {
+        this.timelapseEmitAccum = 0;
+        this.onTimelapseSync({
+          progress: nextProgress,
+          coverage: sample.coverage,
+          breaks: sample.breaks,
+          cloudType: sample.cloudType,
+          timeOfDay: this.params.timelapseSyncSun ? sample.timeOfDay : undefined,
+        });
+      }
+    }
+
+    // 2. Zero-alloc per-frame Skyscape advance (wind advection + Bayer 2x2 sub-pixel offset)
+    const [subX, subY] = BAYER_2X2[this.skyFrameCounter & 3];
+    this.skySubPixelOffset.set(subX, subY);
+
+    this.skyscapeSystem.stepFrame({
+      windSpeed: this.params.windSpeed,
+      storminess: this.currentSkyAtm.storminess,
+      fullRes: this.skyFullRes,
+      subPixelOffset: this.skySubPixelOffset,
+      dt,
+      simTime: this.simTime,
+      frameIndex: this.skyFrameCounter,
+    });
+  }
+
+  private pollGpuTimer(gl: WebGL2RenderingContext): void {
+    const ext = this.gpuTimerExt;
+    if (!ext || this.gpuQueries.length === 0) return;
+    const disjoint = gl.getParameter(ext.GPU_DISJOINT_EXT) as boolean;
+    while (this.gpuQueries.length > 0) {
+      const oldest = this.gpuQueries[0];
+      const available = gl.getQueryParameter(oldest, gl.QUERY_RESULT_AVAILABLE) as boolean;
+      if (!available) break;
+      this.gpuQueries.shift();
+      if (!disjoint) {
+        const ns = gl.getQueryParameter(oldest, gl.QUERY_RESULT) as number;
+        const ms = ns * 1e-6;
+        if (ms > 0.01 && ms < 200) {
+          this.currentGpuMs =
+            this.currentGpuMs === null ? ms : this.currentGpuMs * 0.85 + ms * 0.15;
+        }
+      }
+      gl.deleteQuery(oldest);
+    }
+  }
+
+  private beginGpuTimer(gl: WebGL2RenderingContext): void {
+    const ext = this.gpuTimerExt;
+    if (!ext || this.gpuQueryActive || this.gpuQueries.length >= 4) return;
+    const q = gl.createQuery();
+    if (!q) return;
+    gl.beginQuery(ext.TIME_ELAPSED_EXT, q);
+    this.gpuQueries.push(q);
+    this.gpuQueryActive = true;
+  }
+
+  private endGpuTimer(gl: WebGL2RenderingContext): void {
+    const ext = this.gpuTimerExt;
+    if (!ext || !this.gpuQueryActive) return;
+    gl.endQuery(ext.TIME_ELAPSED_EXT);
+    this.gpuQueryActive = false;
+  }
+
+  private tick = (now: number): void => {
+    if (this.disposed) return;
+    this.rafId = requestAnimationFrame(this.tick);
+    const cpuStart = performance.now();
+
+    const dt = Math.min((now - this.lastTime) * 0.001, 0.05);
+    this.lastTime = now;
+
+    this.simTime += dt;
+    this.frameIndex = (this.frameIndex + 1) & 15;
+    this.skyFrameCounter = (this.skyFrameCounter + 1) & 63;
+    if (this.params.viewMode === 'single') {
+      this.cloudMaterial.uniforms.uTime.value = this.simTime;
+      this.cloudMaterial.uniforms.uFrameIndex.value = this.frameIndex;
+    }
+
+    this.fpsFrames++;
+    this.fpsAccum += dt;
+    if (this.fpsAccum >= 0.35) {
+      this.currentFps = Math.round(this.fpsFrames / this.fpsAccum);
+      this.fpsFrames = 0;
+      this.fpsAccum = 0;
+      this.emitStats();
+    }
+
+    const damp = 1 - Math.exp(-10 * dt);
+
+    if (this.params.cameraMode === 'orbit') {
+      if (this.params.viewMode === 'skyscape') {
+        if (this.params.turntable && this.draggingButton === null) {
+          this.skyLookYawGoal += 0.085 * dt;
+        }
+        this.skyCamPos.lerp(this.skyCamPosGoal, damp);
+        this.skyLookYaw += (this.skyLookYawGoal - this.skyLookYaw) * damp;
+        this.skyLookPitch += (this.skyLookPitchGoal - this.skyLookPitch) * damp;
+        const prevFov = this.skyscapeFov;
+        this.skyscapeFov += (this.skyscapeFovGoal - this.skyscapeFov) * damp;
+        if (Math.abs(this.skyscapeFov - prevFov) > 0.005) {
+          this.camera.fov = this.skyscapeFov;
+          this.camera.updateProjectionMatrix();
+          this.paramMotion = Math.max(this.paramMotion, 0.65);
+        }
+        this.applySkyscapeCamera();
+      } else {
+        if (this.params.turntable && this.draggingButton === null) {
+          this.orbitYawGoal += 0.14 * dt;
+        }
+        this.orbitYaw += (this.orbitYawGoal - this.orbitYaw) * damp;
+        this.orbitPitch += (this.orbitPitchGoal - this.orbitPitch) * damp;
+        this.orbitDist += (this.orbitDistGoal - this.orbitDist) * damp;
+        this.orbitTarget.lerp(this.orbitTargetGoal, damp);
+        this.applySingleOrbitToCamera();
+      }
+    } else {
+      // Smooth flight controls (Aircraft-ready in Skyscape: ~0.95 km/s cruise, ~3.4 km/s Shift boost!)
+      this.flyYaw += (this.flyYawGoal - this.flyYaw) * Math.min(1, 1 - Math.exp(-18 * dt));
+      this.flyPitch += (this.flyPitchGoal - this.flyPitch) * Math.min(1, 1 - Math.exp(-18 * dt));
+      this.tmpEuler.set(this.flyPitch, this.flyYaw, 0, 'YXZ');
+      this.camera.quaternion.setFromEuler(this.tmpEuler);
+
+      this.camera.getWorldDirection(this.tmpForward);
+      this.tmpRight.crossVectors(this.tmpForward, this.tmpUp).normalize();
+      this.tmpMove.set(0, 0, 0);
+
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) this.tmpMove.add(this.tmpForward);
+      if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) this.tmpMove.sub(this.tmpForward);
+      if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) this.tmpMove.add(this.tmpRight);
+      if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) this.tmpMove.sub(this.tmpRight);
+      if (this.keys.has('Space') || this.keys.has('KeyE')) this.tmpMove.y += 1;
+      if (this.keys.has('KeyC') || this.keys.has('ControlLeft')) this.tmpMove.y -= 1;
+
+      const isSky = this.params.viewMode === 'skyscape';
+      const sprint = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') ? (isSky ? 3.5 : 2.5) : 1.0;
+      const baseSpeed = isSky ? 0.95 : 1.15;
+      if (this.tmpMove.lengthSq() > 1e-5) {
+        this.tmpMove.normalize().multiplyScalar(baseSpeed * sprint);
+      }
+
+      const velDamp = 1 - Math.exp(-8.5 * dt);
+      this.flyVel.lerp(this.tmpMove, velDamp);
+      this.flyPos.addScaledVector(this.flyVel, dt);
+      if (isSky) {
+        this.flyPos.y = THREE.MathUtils.clamp(this.flyPos.y, 0.06, 18.0);
+        this.skyCamPos.copy(this.flyPos);
+        this.skyCamPosGoal.copy(this.flyPos);
+      }
+      this.camera.position.copy(this.flyPos);
+    }
+
+    this.camera.updateMatrixWorld();
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    this.advanceDynamicWeather(dt);
+
+    let motionFactor = 0.0;
+    if (this.historyValid) {
+      const posDelta = this.camera.position.distanceTo(this.prevCamPos);
+      const rotDot = Math.min(1.0, Math.abs(this.camera.quaternion.dot(this.prevCamQuat)));
+      const rotAngle = Math.sqrt(Math.max(0, 1.0 - rotDot));
+      const posWeight = this.params.viewMode === 'skyscape' ? 2.2 : 5.0;
+      const camMotion = Math.min(1.0, posDelta * posWeight + rotAngle * 14.0);
+      motionFactor = Math.min(1.0, Math.max(camMotion, this.paramMotion));
+    }
+    this.paramMotion *= Math.exp(-14.0 * dt);
+    if (this.paramMotion < 0.01) this.paramMotion = 0.0;
+
+    const readIdx = this.historyIdx;
+    const writeIdx = 1 - this.historyIdx;
+    const gl = this.renderer.getContext() as WebGL2RenderingContext;
+    this.pollGpuTimer(gl);
+    this.beginGpuTimer(gl);
+
+    if (this.params.viewMode === 'skyscape') {
+      // Pass 1 (Skyscape): Quarter-resolution 2x2 Bayer interleaved volumetric raymarch (4x fewer rays!)
+      this.renderer.setRenderTarget(this.skyCloudRT);
+      this.renderer.setClearColor(0x000000, 1.0);
+      this.renderer.clear(true, false, false);
+      this.skyscapeSystem.render(this.renderer, this.camera);
+
+      // Pass 2 (Skyscape): Full-resolution 2x2 temporal reconstruction + wind-compensated 3x3 AABB clamping
+      const sru = this.skyResolveMaterial.uniforms;
+      sru.uHistoryCloud.value = this.skyHistoryRTs[readIdx].texture;
+      sru.uSubPixelCoord.value.copy(this.skySubPixelOffset);
+      sru.uWindDelta.value.copy(this.skyscapeSystem.getWindDelta());
+      sru.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
+      sru.uCameraWorld.value.copy(this.camera.matrixWorld);
+      sru.uPrevViewProj.value.copy(this.prevViewProj);
+      sru.uMotionFactor.value = motionFactor;
+      sru.uHistoryReset.value = this.historyValid ? 0.0 : 1.0;
+
+      this.renderer.setRenderTarget(this.skyHistoryRTs[writeIdx]);
+      this.renderer.render(this.skyResolveScene, this.camera);
+
+      // Pass 3: Full-resolution physical atmosphere + HDR volumetric composite
+      const su = this.compositeMaterial.uniforms;
+      su.uCloudTex.value = this.skyHistoryRTs[writeIdx].texture;
+      su.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
+      su.uCameraWorld.value.copy(this.camera.matrixWorld);
+
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.compositeScene, this.camera);
+    } else {
+      // Single-volume mode (100% preserved)
+      this.renderer.setRenderTarget(this.cloudRT);
+      this.renderer.setClearColor(0x000000, 1.0);
+      this.renderer.clear(true, false, false);
+
+      const quality = QUALITY_CONFIG[this.params.quality];
+      const closeBoost = THREE.MathUtils.clamp((2.2 - this.orbitDist) / 1.4, 0.0, 1.0);
+      this.cloudMaterial.uniforms.uPrimarySteps.value = Math.min(
+        118,
+        Math.round(quality.primary * (1.0 + 0.35 * closeBoost))
+      );
+      this.cloudMaterial.uniforms.uZoomScale.value = 1.0 + 0.85 * closeBoost;
+      this.renderer.render(this.cloudScene, this.camera);
+
+      const ru = this.resolveMaterial.uniforms;
+      ru.uHistoryCloud.value = this.historyRTs[readIdx].texture;
+      ru.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
+      ru.uCameraWorld.value.copy(this.camera.matrixWorld);
+      ru.uPrevViewProj.value.copy(this.prevViewProj);
+      ru.uMotionFactor.value = motionFactor;
+      ru.uHistoryReset.value = this.historyValid ? 0.0 : 1.0;
+
+      this.renderer.setRenderTarget(this.historyRTs[writeIdx]);
+      this.renderer.render(this.resolveScene, this.camera);
+
+      const su = this.compositeMaterial.uniforms;
+      su.uCloudTex.value = this.historyRTs[writeIdx].texture;
+      su.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
+      su.uCameraWorld.value.copy(this.camera.matrixWorld);
+
+      this.renderer.setRenderTarget(null);
+      this.renderer.render(this.compositeScene, this.camera);
+    }
+
+    this.endGpuTimer(gl);
+
+    this.historyIdx = writeIdx;
+    this.historyValid = true;
+    this.prevViewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+    this.prevCamPos.copy(this.camera.position);
+    this.prevCamQuat.copy(this.camera.quaternion);
+
+    const cpuElapsed = performance.now() - cpuStart;
+    this.currentCpuMs = this.currentCpuMs * 0.9 + cpuElapsed * 0.1;
+  };
+
+  private emitStats(): void {
+    if (!this.onStats) return;
+    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+    this.onStats({
+      fps: this.currentFps,
+      gpuMs: this.currentGpuMs,
+      cpuMs: this.currentCpuMs,
+      resolution: this.activeResolution,
+      renderWidth: this.tmpDrawSize.x,
+      renderHeight: this.tmpDrawSize.y,
+      altitudeKm: Math.max(0, this.camera.position.y),
+      loading: this.isLoading,
+      error: this.lastError,
+    });
+  }
+
+  private handleResize = (): void => {
+    const width = Math.max(1, window.innerWidth);
+    const height = Math.max(1, window.innerHeight);
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.renderer.setPixelRatio(dpr * this.params.resolutionScale);
+    this.renderer.setSize(width, height, false);
+
+    const rtDpr = Math.min(dpr, 1.35);
+    const quality = QUALITY_CONFIG[this.params.quality];
+    const rtScale = quality.rtScale * this.params.resolutionScale * rtDpr;
+    const rtW = Math.max(64, Math.round(width * rtScale));
+    const rtH = Math.max(64, Math.round(height * rtScale));
+    this.cloudRT.setSize(rtW, rtH);
+    this.historyRTs[0].setSize(rtW, rtH);
+    this.historyRTs[1].setSize(rtW, rtH);
+    this.resolveMaterial.uniforms.uCloudRes.value.set(rtW, rtH);
+
+    // Skyscape: full native resolution reconstructed via 2x2 Bayer interleaved quarter-res raymarch!
+    // Cap long edge to 2560px so even 4K monitors stay blazingly fast while 1440p gets full 100% native pixels.
+    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+    const maxEdge = Math.max(this.tmpDrawSize.x, this.tmpDrawSize.y, 1);
+    const capScale = maxEdge > 2560 ? 2560 / maxEdge : 1.0;
+    const skyScale = quality.skyFullScale * capScale;
+    const skyFullW = Math.max(128, Math.round(this.tmpDrawSize.x * skyScale));
+    const skyFullH = Math.max(128, Math.round(this.tmpDrawSize.y * skyScale));
+    const skyQW = Math.max(64, Math.ceil(skyFullW / 2));
+    const skyQH = Math.max(64, Math.ceil(skyFullH / 2));
+
+    this.skyFullRes.set(skyFullW, skyFullH);
+    this.skyCloudRT.setSize(skyQW, skyQH);
+    this.skyHistoryRTs[0].setSize(skyFullW, skyFullH);
+    this.skyHistoryRTs[1].setSize(skyFullW, skyFullH);
+    this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyQW, skyQH);
+    this.skyResolveMaterial.uniforms.uFullRes.value.set(skyFullW, skyFullH);
+
+    this.historyValid = false;
+
+    this.camera.aspect = width / height;
+    this.camera.updateProjectionMatrix();
+    this.emitStats();
+  };
+
+  private onPointerDown = (e: PointerEvent): void => {
+    if (e.button !== 0 && e.button !== 2) return;
+    this.draggingButton = e.button;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+    this.canvas.setPointerCapture(e.pointerId);
+  };
+
+  private onPointerMove = (e: PointerEvent): void => {
+    if (this.draggingButton === null) return;
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.lastPointerX = e.clientX;
+    this.lastPointerY = e.clientY;
+
+    if (this.params.cameraMode === 'orbit') {
+      if (this.params.viewMode === 'skyscape') {
+        if (this.draggingButton === 0 && !e.shiftKey) {
+          this.skyLookYawGoal -= dx * 0.0044;
+          this.skyLookPitchGoal = THREE.MathUtils.clamp(
+            this.skyLookPitchGoal - dy * 0.0044,
+            -1.45,
+            1.45
+          );
+        } else {
+          // Right-drag or Shift+drag in Skyscape Orbit climbs/descends altitude smoothly!
+          this.skyCamPosGoal.y = THREE.MathUtils.clamp(
+            this.skyCamPosGoal.y - dy * 0.014,
+            0.08,
+            14.0
+          );
+          this.camera.getWorldDirection(this.tmpForward);
+          this.tmpRight.crossVectors(this.tmpForward, this.tmpUp).normalize();
+          this.skyCamPosGoal.addScaledVector(this.tmpRight, -dx * 0.018);
+        }
+      } else {
+        if (this.draggingButton === 0 && !e.shiftKey) {
+          this.orbitYawGoal -= dx * 0.0055;
+          this.orbitPitchGoal = THREE.MathUtils.clamp(
+            this.orbitPitchGoal + dy * 0.0055,
+            -1.45,
+            1.45
+          );
+        } else {
+          const panSpeed = this.orbitDist * 0.0014;
+          this.camera.getWorldDirection(this.tmpForward);
+          this.tmpRight.crossVectors(this.tmpForward, this.tmpUp).normalize();
+          const camUp = this.tmpRight.clone().cross(this.tmpForward).normalize();
+          this.orbitTargetGoal.addScaledVector(this.tmpRight, -dx * panSpeed);
+          this.orbitTargetGoal.addScaledVector(camUp, -dy * panSpeed);
+        }
+      }
+    } else {
+      this.flyYawGoal -= dx * 0.0038;
+      this.flyPitchGoal = THREE.MathUtils.clamp(this.flyPitchGoal - dy * 0.0038, -1.48, 1.48);
+    }
+  };
+
+  private onPointerUp = (e: PointerEvent): void => {
+    if (this.draggingButton !== null) {
+      this.draggingButton = null;
+      if (this.canvas.hasPointerCapture(e.pointerId)) {
+        this.canvas.releasePointerCapture(e.pointerId);
+      }
+    }
+  };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    if (this.params.cameraMode === 'orbit') {
+      if (this.params.viewMode === 'skyscape') {
+        if (e.shiftKey) {
+          // Shift+scroll adjusts altitude directly in Orbit mode
+          this.skyCamPosGoal.y = THREE.MathUtils.clamp(
+            this.skyCamPosGoal.y - e.deltaY * 0.0025,
+            0.08,
+            14.0
+          );
+        } else {
+          // Optical telephoto / wide-angle zoom (22°..74°)
+          const fovFactor = Math.exp(e.deltaY * 0.0008);
+          this.skyscapeFovGoal = THREE.MathUtils.clamp(this.skyscapeFovGoal * fovFactor, 22, 74);
+        }
+      } else {
+        const factor = Math.exp(e.deltaY * 0.0012);
+        this.orbitDistGoal = THREE.MathUtils.clamp(
+          this.orbitDistGoal * factor,
+          this.singleMinOrbitDist,
+          9.0
+        );
+      }
+    } else {
+      this.camera.getWorldDirection(this.tmpForward);
+      const step = this.params.viewMode === 'skyscape' ? 0.0018 : 0.0015;
+      this.flyPos.addScaledVector(this.tmpForward, -e.deltaY * step);
+      if (this.params.viewMode === 'skyscape') {
+        this.flyPos.y = THREE.MathUtils.clamp(this.flyPos.y, 0.06, 18.0);
+      }
+    }
+  };
+
+  private onDoubleClick = (): void => {
+    this.resetCamera();
+  };
+
+  private onContextMenu = (e: MouseEvent): void => {
+    e.preventDefault();
+  };
+
+  private onKeyDown = (e: KeyboardEvent): void => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (this.params.cameraMode === 'fly') {
+      this.keys.add(e.code);
+      if (e.code === 'Space') e.preventDefault();
+    }
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    this.keys.delete(e.code);
+  };
+
+  private onWindowBlur = (): void => {
+    this.keys.clear();
+    this.draggingButton = null;
+  };
+
+  private bindEvents(): void {
+    window.addEventListener('resize', this.handleResize);
+    window.addEventListener('keydown', this.onKeyDown);
+    window.addEventListener('keyup', this.onKeyUp);
+    window.addEventListener('blur', this.onWindowBlur);
+    this.canvas.addEventListener('pointerdown', this.onPointerDown);
+    this.canvas.addEventListener('pointermove', this.onPointerMove);
+    this.canvas.addEventListener('pointerup', this.onPointerUp);
+    this.canvas.addEventListener('pointercancel', this.onPointerUp);
+    this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
+    this.canvas.addEventListener('dblclick', this.onDoubleClick);
+    this.canvas.addEventListener('contextmenu', this.onContextMenu);
+  }
+
+  private unbindEvents(): void {
+    window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onWindowBlur);
+    this.canvas.removeEventListener('pointerdown', this.onPointerDown);
+    this.canvas.removeEventListener('pointermove', this.onPointerMove);
+    this.canvas.removeEventListener('pointerup', this.onPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.onPointerUp);
+    this.canvas.removeEventListener('wheel', this.onWheel);
+    this.canvas.removeEventListener('dblclick', this.onDoubleClick);
+    this.canvas.removeEventListener('contextmenu', this.onContextMenu);
+  }
+}

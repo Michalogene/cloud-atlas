@@ -1,0 +1,188 @@
+import type { AltitudePresetId, WeatherRegime } from './weather/WeatherSystem';
+
+export type WeatherPresetId = 'midday' | 'golden' | 'overcast' | 'storm';
+export type { AltitudePresetId, WeatherRegime };
+export type QualityPreset = 'fast' | 'high' | 'ultra';
+export type CameraMode = 'orbit' | 'fly';
+export type ViewMode = 'single' | 'skyscape';
+export type ResolutionScale = 0.75 | 1.0;
+
+export interface ShaderProfile {
+  erosionStrength: number;
+  detailFreq: number;
+  wispyShear: number;
+  density: number;
+  defaultPreset?: WeatherPresetId;
+  cameraDistance?: number;
+  cameraElevation?: number; // degrees
+  cameraAzimuth?: number;   // degrees
+}
+
+export interface VolumeEntry {
+  id: string;
+  name: string;
+  category?: string;
+  description?: string;
+  url: string;
+  dims?: [number, number, number];
+  resolution?: [number, number, number];
+  boxScale?: [number, number, number];
+  bounds?: [number, number, number];
+  format: 'uint8-gzip' | 'uint8-raw';
+  defaultDensity?: number;
+  shaderProfile?: ShaderProfile;
+  vdbUrl?: string | null;
+}
+
+export interface VolumeManifest {
+  version: number;
+  volumes: VolumeEntry[];
+}
+
+export interface WeatherLook {
+  id: WeatherPresetId;
+  label: string;
+  sunElevation: number;
+  sunAzimuth: number;
+  density: number;
+  detail: number;
+  sunColor: [number, number, number];
+  sunIntensity: number;
+  skyZenith: [number, number, number];
+  skyHorizon: [number, number, number];
+  groundColor: [number, number, number];
+  ambientTop: [number, number, number];
+  ambientBottom: [number, number, number];
+  turbidity: number;
+  overcast: number;
+  exposure: number;
+}
+
+export interface RenderParams {
+  viewMode: ViewMode;
+  preset: WeatherPresetId;
+  weatherRegime: WeatherRegime;
+  timeOfDay: number;           // 0..24 decimal hours (Skyscape solar ephemeris)
+  coverage: number;            // 0..1 continuous volumetric cloud coverage
+  breaks: number;              // 0..1 volumetric 3D holes / openings through cloud deck
+  cloudType: number;           // 0..1 stratus <-> stratocumulus <-> cumulus
+  windSpeed: number;           // 0..2.5 wind advection multiplier
+  timelapsePlaying: boolean;   // Continuous weather timelapse playback
+  timelapseProgress: number;   // 0..1 continuous evolution: Clear -> Cumulus -> Broken Holes -> Overcast
+  timelapseSpeed: number;      // 0.25..4.0 speed multiplier
+  timelapseSyncSun: boolean;   // Sync sun / time of day with weather timelapse
+  sunElevation: number;
+  sunAzimuth: number;
+  density: number;
+  detail: number;
+  detailFreq: number;
+  wispyShear: number;
+  quality: QualityPreset;
+  resolutionScale: ResolutionScale;
+  cameraMode: CameraMode;
+  turntable: boolean;
+}
+
+export interface TimelapseSyncUpdate {
+  progress: number;
+  coverage: number;
+  breaks: number;
+  cloudType: number;
+  timeOfDay?: number;
+}
+
+export interface EngineStats {
+  fps: number;
+  gpuMs: number | null;
+  cpuMs: number;
+  resolution: [number, number, number];
+  renderWidth: number;
+  renderHeight: number;
+  altitudeKm: number;
+  loading: boolean;
+  error: string | null;
+}
+
+export function getVolumeDims(entry: VolumeEntry): [number, number, number] {
+  return entry.dims ?? entry.resolution ?? [192, 192, 192];
+}
+
+export function getVolumeBoxScale(entry: VolumeEntry): [number, number, number] {
+  return entry.boxScale ?? entry.bounds ?? [2.25, 1.45, 1.65];
+}
+
+// Linear HDR atmospheric palettes calibrated for ACES Filmic tone mapping (Single volume mode)
+export const WEATHER_PRESETS: Record<WeatherPresetId, WeatherLook> = {
+  midday: {
+    id: 'midday',
+    label: 'Midday',
+    sunElevation: 28,
+    sunAzimuth: 125,
+    density: 3.2,
+    detail: 0.42,
+    sunColor: [1.0, 0.95, 0.86],
+    sunIntensity: 3.45,
+    skyZenith: [0.014, 0.085, 0.44],
+    skyHorizon: [0.34, 0.60, 0.90],
+    groundColor: [0.12, 0.24, 0.42],
+    ambientTop: [0.19, 0.39, 0.86],
+    ambientBottom: [0.062, 0.092, 0.165],
+    turbidity: 1.05,
+    overcast: 0.0,
+    exposure: 0.84,
+  },
+  golden: {
+    id: 'golden',
+    label: 'Golden Hour',
+    sunElevation: 10,
+    sunAzimuth: 148,
+    density: 3.0,
+    detail: 0.44,
+    sunColor: [1.0, 0.44, 0.13],
+    sunIntensity: 4.35,
+    skyZenith: [0.020, 0.034, 0.175],
+    skyHorizon: [1.26, 0.38, 0.11],
+    groundColor: [0.24, 0.13, 0.12],
+    ambientTop: [0.14, 0.19, 0.46],
+    ambientBottom: [0.14, 0.075, 0.068],
+    turbidity: 1.8,
+    overcast: 0.04,
+    exposure: 0.85,
+  },
+  overcast: {
+    id: 'overcast',
+    label: 'Overcast',
+    sunElevation: 32,
+    sunAzimuth: 130,
+    density: 2.7,
+    detail: 0.38,
+    sunColor: [0.92, 0.94, 0.98],
+    sunIntensity: 1.55,
+    skyZenith: [0.14, 0.20, 0.28],
+    skyHorizon: [0.44, 0.50, 0.58],
+    groundColor: [0.22, 0.26, 0.32],
+    ambientTop: [0.32, 0.38, 0.46],
+    ambientBottom: [0.10, 0.12, 0.155],
+    turbidity: 1.25,
+    overcast: 0.68,
+    exposure: 0.86,
+  },
+  storm: {
+    id: 'storm',
+    label: 'Storm',
+    sunElevation: 16,
+    sunAzimuth: 138,
+    density: 3.55,
+    detail: 0.42,
+    sunColor: [0.84, 0.90, 1.0],
+    sunIntensity: 2.55,
+    skyZenith: [0.012, 0.028, 0.072],
+    skyHorizon: [0.12, 0.19, 0.28],
+    groundColor: [0.055, 0.088, 0.138],
+    ambientTop: [0.10, 0.17, 0.29],
+    ambientBottom: [0.03, 0.045, 0.075],
+    turbidity: 1.45,
+    overcast: 0.50,
+    exposure: 0.88,
+  },
+};

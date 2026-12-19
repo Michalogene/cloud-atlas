@@ -1,0 +1,198 @@
+import * as THREE from 'three';
+import {
+  SKYSCAPE_CLOUD_FRAGMENT_SHADER,
+  SKYSCAPE_CLOUD_VERTEX_SHADER,
+} from '../shaders/skyscapeCloudShader';
+import {
+  ProceduralCloudTextures,
+  createProceduralCloudTextures,
+} from './CloudTextures';
+import {
+  DynamicAtmosphereState,
+  LightningController,
+  SKY_CLOUD_BASE_KM,
+} from './WeatherSystem';
+
+export interface VolumetricCloudQuality {
+  maxSteps: number;
+  lightSteps: number;
+}
+
+export interface VolumetricCloudAtmosphereParams {
+  atmosphere: DynamicAtmosphereState;
+  sunDir: THREE.Vector3;
+  density: number;
+  detail: number;
+  quality: VolumetricCloudQuality;
+}
+
+export interface VolumetricCloudFrameParams {
+  windSpeed: number;
+  storminess: number;
+  fullRes: THREE.Vector2;
+  subPixelOffset: THREE.Vector2;
+  dt: number;
+  simTime: number;
+  frameIndex: number;
+}
+
+const WIND_DIR_X = 0.84;
+const WIND_DIR_Z = 0.54;
+export const SKYSCAPE_DEPTH_RANGE_KM = 250.0;
+
+/**
+ * Reusable Standalone Three.js Volumetric Cloud System
+ * Zero React/DOM dependencies — drop directly into any Three.js / WebGL2 game engine.
+ *
+ * Game-engine optimization contract:
+ *  - ~4.8 MB total GPU texture footprint (96^3 shape + 48^3 detail + 512^2 weather -> stays L2-cache resident)
+ *  - Dirty-flagged static atmosphere sync (`syncAtmosphere`) separated from zero-alloc per-frame `stepFrame`
+ *  - 2x2 Bayer sub-pixel interleaved raymarch (1/4 rays per frame -> full 100% native resolution via resolve pass)
+ */
+export class VolumetricCloudSystem {
+  private readonly textures: ProceduralCloudTextures;
+  private readonly scene: THREE.Scene;
+  private readonly mesh: THREE.Mesh;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly windOffset = new THREE.Vector2(3.4, -2.1);
+  private readonly windDelta = new THREE.Vector2(0.0, 0.0);
+  private readonly lightning = new LightningController();
+
+  constructor(renderer: THREE.WebGLRenderer, hdrEncodeScale: number) {
+    this.textures = createProceduralCloudTextures(renderer);
+    this.scene = new THREE.Scene();
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute(
+      'position',
+      new THREE.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3)
+    );
+
+    this.material = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: SKYSCAPE_CLOUD_VERTEX_SHADER,
+      fragmentShader: SKYSCAPE_CLOUD_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      blending: THREE.NoBlending,
+      uniforms: {
+        uShapeTex: { value: this.textures.shapeTex },
+        uDetailTex: { value: this.textures.detailTex },
+        uWeatherTex: { value: this.textures.weatherTex },
+        uInvProjection: { value: new THREE.Matrix4() },
+        uCameraWorld: { value: new THREE.Matrix4() },
+        uFullRes: { value: new THREE.Vector2(128, 128) },
+        uSubPixelOffset: { value: new THREE.Vector2(0, 0) },
+        uCoverage: { value: 0.30 },
+        uBreaks: { value: 0.18 },
+        uCloudType: { value: 0.85 },
+        uLayerBase: { value: SKY_CLOUD_BASE_KM },
+        uLayerThickness: { value: 2.7 },
+        uStorminess: { value: 0.0 },
+        uDensity: { value: 2.8 },
+        uDetail: { value: 0.5 },
+        uWindOffset: { value: this.windOffset },
+        uTime: { value: 0.0 },
+        uFrameIndex: { value: 0 },
+        uMaxSteps: { value: 64 },
+        uLightSteps: { value: 4 },
+        uHdrEncodeScale: { value: hdrEncodeScale },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5) },
+        uSunColor: { value: new THREE.Vector3(1.0, 0.95, 0.86) },
+        uSunIntensity: { value: 3.5 },
+        uSkyZenith: { value: new THREE.Vector3(0.014, 0.085, 0.44) },
+        uSkyHorizon: { value: new THREE.Vector3(0.34, 0.60, 0.90) },
+        uAmbientTop: { value: new THREE.Vector3(0.19, 0.39, 0.86) },
+        uAmbientBottom: { value: new THREE.Vector3(0.064, 0.096, 0.17) },
+        uTurbidity: { value: 1.2 },
+        uOvercast: { value: 0.0 },
+        uLightningIntensity: { value: 0.0 },
+        uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
+      },
+    });
+
+    this.mesh = new THREE.Mesh(geom, this.material);
+    this.mesh.frustumCulled = false;
+    this.scene.add(this.mesh);
+  }
+
+  /** Call only when weather, sun, density, detail, or quality changes (zero per-frame overhead!). */
+  public syncAtmosphere(params: VolumetricCloudAtmosphereParams): void {
+    const atm = params.atmosphere;
+    const u = this.material.uniforms;
+
+    u.uCoverage.value = atm.coverage;
+    u.uBreaks.value = atm.breaks;
+    u.uCloudType.value = atm.cloudType;
+    u.uLayerBase.value = atm.layerBaseKm;
+    u.uLayerThickness.value = atm.layerThicknessKm;
+    u.uStorminess.value = atm.storminess;
+    u.uDensity.value = params.density;
+    u.uDetail.value = params.detail;
+    u.uMaxSteps.value = params.quality.maxSteps;
+    u.uLightSteps.value = params.quality.lightSteps;
+
+    u.uSunDir.value.copy(params.sunDir);
+    u.uSunColor.value.set(atm.sunColor[0], atm.sunColor[1], atm.sunColor[2]);
+    u.uSunIntensity.value = atm.sunIntensity;
+    u.uSkyZenith.value.set(atm.skyZenith[0], atm.skyZenith[1], atm.skyZenith[2]);
+    u.uSkyHorizon.value.set(atm.skyHorizon[0], atm.skyHorizon[1], atm.skyHorizon[2]);
+    u.uAmbientTop.value.set(atm.ambientTop[0], atm.ambientTop[1], atm.ambientTop[2]);
+    u.uAmbientBottom.value.set(atm.ambientBottom[0], atm.ambientBottom[1], atm.ambientBottom[2]);
+    u.uTurbidity.value = atm.turbidity;
+    u.uOvercast.value = atm.overcast;
+  }
+
+  /** Ultra-lightweight zero-allocation per-frame advance (wind, Bayer sub-pixel, optional storm lightning). */
+  public stepFrame(params: VolumetricCloudFrameParams): void {
+    const speedKmPerSec = params.windSpeed * 0.22;
+    if (speedKmPerSec > 1e-4) {
+      const dx = WIND_DIR_X * speedKmPerSec * params.dt;
+      const dz = WIND_DIR_Z * speedKmPerSec * params.dt;
+      this.windDelta.set(dx, dz);
+      this.windOffset.x += dx;
+      this.windOffset.y += dz;
+    } else {
+      this.windDelta.set(0, 0);
+    }
+
+    const u = this.material.uniforms;
+    u.uTime.value = params.simTime;
+    u.uFrameIndex.value = params.frameIndex;
+    u.uFullRes.value.copy(params.fullRes);
+    u.uSubPixelOffset.value.copy(params.subPixelOffset);
+
+    if (params.storminess >= 0.45 || u.uLightningIntensity.value > 0.004) {
+      const flash = this.lightning.update(params.dt, params.storminess);
+      u.uLightningIntensity.value = flash.intensity;
+      u.uLightningDir.value.set(flash.dir[0], flash.dir[1], flash.dir[2]);
+    }
+  }
+
+  public render(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera): void {
+    const u = this.material.uniforms;
+    u.uInvProjection.value.copy(camera.projectionMatrixInverse);
+    u.uCameraWorld.value.copy(camera.matrixWorld);
+    renderer.render(this.scene, camera);
+  }
+
+  public getWindOffset(): THREE.Vector2 {
+    return this.windOffset;
+  }
+
+  public getWindDelta(): THREE.Vector2 {
+    return this.windDelta;
+  }
+
+  public resetWindOffset(x = 3.4, z = -2.1): void {
+    this.windOffset.set(x, z);
+    this.windDelta.set(0, 0);
+  }
+
+  public dispose(): void {
+    this.mesh.geometry.dispose();
+    this.material.dispose();
+    this.textures.dispose();
+  }
+}

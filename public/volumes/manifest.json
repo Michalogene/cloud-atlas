@@ -1,0 +1,579 @@
+{
+  "version": 3,
+  "volumes": [
+    {
+      "id": "cumulus_congestus_01",
+      "name": "Cumulus Congestus I",
+      "category": "Cumulus",
+      "description": "Towering asymmetric cathedral cumulus with boiling cauliflower domes and flanking fractus",
+      "url": "./volumes/cumulus_congestus_01.bin.gz",
+      "dims": [
+        240,
+        224,
+        176
+      ],
+      "resolution": [
+        240,
+        224,
+        176
+      ],
+      "boxScale": [
+        2.15,
+        1.85,
+        1.55
+      ],
+      "bounds": [
+        2.15,
+        1.85,
+        1.55
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 3.15,
+      "shaderProfile": {
+        "erosionStrength": 0.42,
+        "detailFreq": 1.15,
+        "wispyShear": 0.0,
+        "density": 3.15,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.65,
+        "cameraElevation": -6,
+        "cameraAzimuth": 24
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulus_congestus_02",
+      "name": "Cumulus Congestus II",
+      "category": "Cumulus",
+      "description": "Twin-turret cumulus congestus sheared into dual sunlit cauliflower pinnacles",
+      "url": "./volumes/cumulus_congestus_02.bin.gz",
+      "dims": [
+        240,
+        224,
+        176
+      ],
+      "resolution": [
+        240,
+        224,
+        176
+      ],
+      "boxScale": [
+        2.25,
+        1.8,
+        1.55
+      ],
+      "bounds": [
+        2.25,
+        1.8,
+        1.55
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 3.15,
+      "shaderProfile": {
+        "erosionStrength": 0.42,
+        "detailFreq": 1.15,
+        "wispyShear": 0.0,
+        "density": 3.15,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.65,
+        "cameraElevation": -6,
+        "cameraAzimuth": 24
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulus_congestus_03",
+      "name": "Cumulus Congestus III",
+      "category": "Cumulus",
+      "description": "Broad multi-dome summer cumulus congestus with expansive LCL base and flanking fractus",
+      "url": "./volumes/cumulus_congestus_03.bin.gz",
+      "dims": [
+        240,
+        224,
+        176
+      ],
+      "resolution": [
+        240,
+        224,
+        176
+      ],
+      "boxScale": [
+        2.35,
+        1.72,
+        1.68
+      ],
+      "bounds": [
+        2.35,
+        1.72,
+        1.68
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 3.15,
+      "shaderProfile": {
+        "erosionStrength": 0.42,
+        "detailFreq": 1.15,
+        "wispyShear": 0.0,
+        "density": 3.15,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.65,
+        "cameraElevation": -6,
+        "cameraAzimuth": 24
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulus_congestus_04",
+      "name": "Cumulus Congestus IV",
+      "category": "Cumulus",
+      "description": "Tall vertical convective cumulus pinnacle with deep shadowed overhangs",
+      "url": "./volumes/cumulus_congestus_04.bin.gz",
+      "dims": [
+        240,
+        224,
+        176
+      ],
+      "resolution": [
+        240,
+        224,
+        176
+      ],
+      "boxScale": [
+        2.05,
+        1.95,
+        1.55
+      ],
+      "bounds": [
+        2.05,
+        1.95,
+        1.55
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 3.15,
+      "shaderProfile": {
+        "erosionStrength": 0.42,
+        "detailFreq": 1.15,
+        "wispyShear": 0.0,
+        "density": 3.15,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.65,
+        "cameraElevation": -6,
+        "cameraAzimuth": 24
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulus_humilis_01",
+      "name": "Cumulus Humilis I",
+      "category": "Cumulus",
+      "description": "Fair-weather cumulus humilis with flat base and two detached satellite fractus",
+      "url": "./volumes/cumulus_humilis_01.bin.gz",
+      "dims": [
+        240,
+        160,
+        176
+      ],
+      "resolution": [
+        240,
+        160,
+        176
+      ],
+      "boxScale": [
+        2.4,
+        1.15,
+        1.75
+      ],
+      "bounds": [
+        2.4,
+        1.15,
+        1.75
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.85,
+      "shaderProfile": {
+        "erosionStrength": 0.4,
+        "detailFreq": 1.2,
+        "wispyShear": 0.0,
+        "density": 2.85,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.55,
+        "cameraElevation": -4,
+        "cameraAzimuth": 22
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulus_humilis_02",
+      "name": "Cumulus Humilis II",
+      "category": "Cumulus",
+      "description": "Wind-drifted fair-weather cumulus humilis with trailing wispy satellite puffs",
+      "url": "./volumes/cumulus_humilis_02.bin.gz",
+      "dims": [
+        240,
+        160,
+        176
+      ],
+      "resolution": [
+        240,
+        160,
+        176
+      ],
+      "boxScale": [
+        2.5,
+        1.08,
+        1.65
+      ],
+      "bounds": [
+        2.5,
+        1.08,
+        1.65
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.85,
+      "shaderProfile": {
+        "erosionStrength": 0.4,
+        "detailFreq": 1.2,
+        "wispyShear": 0.0,
+        "density": 2.85,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.55,
+        "cameraElevation": -4,
+        "cameraAzimuth": 22
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulus_humilis_03",
+      "name": "Cumulus Humilis III",
+      "category": "Cumulus",
+      "description": "Compact double-crest cumulus humilis with balanced fair-weather cloudlets",
+      "url": "./volumes/cumulus_humilis_03.bin.gz",
+      "dims": [
+        240,
+        160,
+        176
+      ],
+      "resolution": [
+        240,
+        160,
+        176
+      ],
+      "boxScale": [
+        2.3,
+        1.18,
+        1.8
+      ],
+      "bounds": [
+        2.3,
+        1.18,
+        1.8
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.85,
+      "shaderProfile": {
+        "erosionStrength": 0.4,
+        "detailFreq": 1.2,
+        "wispyShear": 0.0,
+        "density": 2.85,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.55,
+        "cameraElevation": -4,
+        "cameraAzimuth": 22
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "stratocumulus_field_01",
+      "name": "Stratocumulus Field I",
+      "category": "Layer",
+      "description": "Bridged open-cell stratocumulus deck with semi-continuous base sheet and sky rifts",
+      "url": "./volumes/stratocumulus_field_01.bin.gz",
+      "dims": [
+        256,
+        112,
+        256
+      ],
+      "resolution": [
+        256,
+        112,
+        256
+      ],
+      "boxScale": [
+        2.55,
+        0.64,
+        2.55
+      ],
+      "bounds": [
+        2.55,
+        0.64,
+        2.55
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.9,
+      "shaderProfile": {
+        "erosionStrength": 0.34,
+        "detailFreq": 1.3,
+        "wispyShear": 0.12,
+        "density": 2.9,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.95,
+        "cameraElevation": 18,
+        "cameraAzimuth": 32
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "stratocumulus_field_02",
+      "name": "Stratocumulus Field II",
+      "category": "Layer",
+      "description": "Layered marine stratocumulus blanket with coalesced convective banks and wispy bridges",
+      "url": "./volumes/stratocumulus_field_02.bin.gz",
+      "dims": [
+        256,
+        112,
+        256
+      ],
+      "resolution": [
+        256,
+        112,
+        256
+      ],
+      "boxScale": [
+        2.55,
+        0.64,
+        2.55
+      ],
+      "bounds": [
+        2.55,
+        0.64,
+        2.55
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.9,
+      "shaderProfile": {
+        "erosionStrength": 0.34,
+        "detailFreq": 1.3,
+        "wispyShear": 0.12,
+        "density": 2.9,
+        "defaultPreset": "midday",
+        "cameraDistance": 2.95,
+        "cameraElevation": 18,
+        "cameraAzimuth": 32
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulonimbus_anvil_01",
+      "name": "Cumulonimbus Anvil I",
+      "category": "Storm",
+      "description": "Supercell cumulonimbus with continuous convective trunk, flat fibrous anvil and overshooting top",
+      "url": "./volumes/cumulonimbus_anvil_01.bin.gz",
+      "dims": [
+        272,
+        208,
+        176
+      ],
+      "resolution": [
+        272,
+        208,
+        176
+      ],
+      "boxScale": [
+        2.95,
+        1.88,
+        1.75
+      ],
+      "bounds": [
+        2.95,
+        1.88,
+        1.75
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 3.3,
+      "shaderProfile": {
+        "erosionStrength": 0.36,
+        "detailFreq": 1.05,
+        "wispyShear": 0.72,
+        "density": 3.3,
+        "defaultPreset": "storm",
+        "cameraDistance": 3.15,
+        "cameraElevation": -4,
+        "cameraAzimuth": 16
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "cumulonimbus_anvil_02",
+      "name": "Cumulonimbus Anvil II",
+      "category": "Storm",
+      "description": "High-shear multicell cumulonimbus sweeping into a broad tropopause anvil plateau",
+      "url": "./volumes/cumulonimbus_anvil_02.bin.gz",
+      "dims": [
+        272,
+        208,
+        176
+      ],
+      "resolution": [
+        272,
+        208,
+        176
+      ],
+      "boxScale": [
+        2.95,
+        1.88,
+        1.75
+      ],
+      "bounds": [
+        2.95,
+        1.88,
+        1.75
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 3.3,
+      "shaderProfile": {
+        "erosionStrength": 0.36,
+        "detailFreq": 1.05,
+        "wispyShear": 0.72,
+        "density": 3.3,
+        "defaultPreset": "storm",
+        "cameraDistance": 3.15,
+        "cameraElevation": -4,
+        "cameraAzimuth": 16
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "kelvin_helmholtz_01",
+      "name": "Kelvin-Helmholtz Waves I",
+      "category": "Shear",
+      "description": "Organic sinuous fusiform cloud ribbon curling into 4-5 breaking Kelvin-Helmholtz spiral billows",
+      "url": "./volumes/kelvin_helmholtz_01.bin.gz",
+      "dims": [
+        320,
+        144,
+        144
+      ],
+      "resolution": [
+        320,
+        144,
+        144
+      ],
+      "boxScale": [
+        2.75,
+        0.98,
+        1.15
+      ],
+      "bounds": [
+        2.75,
+        0.98,
+        1.15
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.95,
+      "shaderProfile": {
+        "erosionStrength": 0.22,
+        "detailFreq": 1.25,
+        "wispyShear": 0.62,
+        "density": 2.95,
+        "defaultPreset": "golden",
+        "cameraDistance": 2.7,
+        "cameraElevation": 4,
+        "cameraAzimuth": 10
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "kelvin_helmholtz_02",
+      "name": "Kelvin-Helmholtz Waves II",
+      "category": "Shear",
+      "description": "High-shear meandering Kelvin-Helmholtz wave train with frayed wispy tails",
+      "url": "./volumes/kelvin_helmholtz_02.bin.gz",
+      "dims": [
+        320,
+        144,
+        144
+      ],
+      "resolution": [
+        320,
+        144,
+        144
+      ],
+      "boxScale": [
+        2.75,
+        0.98,
+        1.15
+      ],
+      "bounds": [
+        2.75,
+        0.98,
+        1.15
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.95,
+      "shaderProfile": {
+        "erosionStrength": 0.22,
+        "detailFreq": 1.25,
+        "wispyShear": 0.62,
+        "density": 2.95,
+        "defaultPreset": "golden",
+        "cameraDistance": 2.7,
+        "cameraElevation": 4,
+        "cameraAzimuth": 10
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    },
+    {
+      "id": "lenticularis_01",
+      "name": "Altocumulus Lenticularis",
+      "category": "Wave",
+      "description": "Laminar mountain-wave stacked aerodynamic lenses with soft silky edges",
+      "url": "./volumes/lenticularis_01.bin.gz",
+      "dims": [
+        256,
+        144,
+        192
+      ],
+      "resolution": [
+        256,
+        144,
+        192
+      ],
+      "boxScale": [
+        2.55,
+        1.05,
+        1.8
+      ],
+      "bounds": [
+        2.55,
+        1.05,
+        1.8
+      ],
+      "format": "uint8-gzip",
+      "defaultDensity": 2.8,
+      "shaderProfile": {
+        "erosionStrength": 0.1,
+        "detailFreq": 0.92,
+        "wispyShear": 0.35,
+        "density": 2.8,
+        "defaultPreset": "golden",
+        "cameraDistance": 2.65,
+        "cameraElevation": -3,
+        "cameraAzimuth": 18
+      },
+      "vdbUrl": null,
+      "pipelineTag": "vfx_v4"
+    }
+  ]
+}
