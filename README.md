@@ -3,7 +3,7 @@
 Real-time volumetric sky and cloud studio in WebGL2.
 Generate infinite skies by seed, grab and drag the sun directly in 3D, watch real-time crepuscular rays and wind-driven cloud shadows on the ground, inspect fluid-simulated cloud specimens, and export 360° `.hdr` HDRIs locally for Unity, Unreal, Blender, or Three.js.
 
-100% local · No API keys · MIT License.
+**[Live Demo](https://michalogene.github.io/cloud-atlas/)** · 100% local · No API keys · MIT License.
 
 ![Cloud Atlas live Dawn-to-Dusk capture](docs/demo.gif)
 
