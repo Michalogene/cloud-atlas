@@ -1,88 +1,86 @@
-# Cloud Atlas — The Sky Factory for Agents & Games
+# Cloud Atlas
 
-> **Describe a sky, generate it by seed, export it to Unity, Unreal, Blender, or Three.js.**
-> 100% local · 0 € infrastructure · No API keys · MIT open source.
+Real-time volumetric sky and cloud studio in WebGL2.
+Generate infinite skies by seed, grab and drag the sun directly in 3D, inspect fluid-simulated cloud specimens, and export 360° `.hdr` HDRIs locally for Unity, Unreal, Blender, or Three.js.
 
-![Cloud Atlas live Dawn-to-Dusk volumetric sky capture](docs/demo.gif)
+100% local · No API keys · MIT License.
 
-*Captured directly from the live WebGL2 engine (no offline renderer, no post-editing).*
-
----
-
-## Why Cloud Atlas?
-
-Paid sky generators charge monthly subscriptions to generate exportable skies, while browser cloud demos usually stop at a pretty viewport with no export path and no way for tools to drive them.
-
-**Cloud Atlas** is a local, open-source **sky factory** built for both humans and coding agents:
-
-- **One-link web demo, zero install, mobile-ready**: Fly through 3D volumetric clouds, drag the sun directly across the sky, roll random seeds, or sweep from **Dawn → Dusk** in one swipe (`6` time-of-day presets + `4` weather formations).
-- **One-click real exports (100% local in the browser)**:
-  - **360° Linear Radiance HDRI (`.hdr`)** (`2048×1024` or `4096×2048`, 32-bit RLE RGBE) — drop straight into **Unity, Unreal Engine, Blender, or Three.js `RGBELoader`**.
-  - **Lossless PNG** (HUD-free converged frame).
-  - **4-second WebM Video** (live Dawn → Dusk sweep).
-  - **Portable Recipe JSON** + **Shareable Seed URL** (every sky is a link: `?seed=42017&time=17.65&...`).
-- **Agent-native CLI & MCP Server**: Any coding agent (Claude Code, Cursor, Antigravity, Windsurf) can describe a sky in plain English or French, iterate on it, and export `.hdr` + `.png` assets directly into a project folder with zero external APIs.
+![Cloud Atlas live Dawn-to-Dusk capture](docs/demo.gif)
 
 ---
 
-## Visual Proofs (Captured Live from `dist/`)
+## Highlights
 
-| Crisp Cumulus (Flat LCL Base & Internal Shadows) | Sun Piercing Cloud Edge (Golden Rim) | Credible Dusk / Crépuscule |
+- **Direct tactile sky**: Grab the sun directly on screen (mouse or touch) and drag it behind cloud edges to shift the entire sky from midday to golden hour, dusk, and blue hour.
+- **Infinite seeded skies (`Sky`)**: Deterministic GPU-baked weather fields, 6 time-of-day presets, 4 weather formations, continuous Dawn → Dusk sweep, and hands-free cloud flight (`Below`, `Inside`, `Above`).
+- **Fluid-simulated cloud gallery (`Cloud`)**: 14 pre-simulated 3D Navier-Stokes cloud volumes across 6 archetypes (*Cumulus*, *Fair Puff*, *Stratocumulus*, *Supercell Anvil*, *Kelvin-Helmholtz*, *Lenticular*), lazy-loaded only when opened.
+- **1-click local exports**:
+  - **360° Linear Radiance `.hdr`** (`2048×1024` or `4096×2048`, 32-bit RLE RGBE)
+  - **Lossless `.png`**
+  - **4-second `.webm` sweep**
+  - **Shareable URL** (`?seed=...` or `?mode=cloud&vol=...`) and **Recipe `.json`**
+- **CLI & MCP server**: Zero-dependency Node CLI (`skyfactory`) and stdio MCP server so coding agents or build scripts can describe, iterate, and export `.hdr` / `.png` skies straight into a project directory.
+
+---
+
+## Captures (Live WebGL2 Build)
+
+| Cumulus (Flat LCL Base & Internal Shadows) | Sun Piercing Cloud Edge | Dusk / Crépuscule |
 | :---: | :---: | :---: |
-| ![Cumulus flat base](docs/proofs/01_cumulus_flat_base.png) | ![Sun piercing cloud edge](docs/proofs/02_sun_piercing_edge.png) | ![Credible dusk](docs/proofs/03_dusk_crepuscule.png) |
+| ![Cumulus flat base](docs/proofs/01_cumulus_flat_base.png) | ![Sun piercing cloud edge](docs/proofs/02_sun_piercing_edge.png) | ![Dusk](docs/proofs/03_dusk_crepuscule.png) |
 
-### 6 Visibly Distinct Skies by Seed
-![Six visibly distinct skies by seed](docs/proofs/04_six_seeds_grid.png)
+### 6 Distinct Skies by Seed
+![Six distinct skies by seed](docs/proofs/04_six_seeds_grid.png)
 
-### Real 360° Equirectangular Radiance HDRI (`.hdr`), Above-Clouds Horizon & Mobile UI
-| 360° Linear `.hdr` Export (Verified in `RGBELoader`) | Above the Sea of Clouds (`5.5 km`, 285 km Horizon) | Mobile-First Touch UI (`390×844`) |
+### 360° Radiance `.hdr`, Above-Clouds Horizon & Mobile UI
+| 360° `.hdr` Export (`RGBELoader` verified) | Above the Clouds (`5.5 km`) | Mobile (`390×844`) |
 | :---: | :---: | :---: |
 | ![360 HDRI preview](docs/proofs/05_hdri_360_preview.png) | ![Above clouds horizon](docs/proofs/07_above_clouds_horizon.png) | <img src="docs/proofs/06_mobile_ui.png" width="180" alt="Mobile UI" /> |
 
 ---
 
-## Measured Performance (Honest Benchmarks)
+## Benchmarks
 
-Measured directly on the production Vite build (`dist/`) via headless WebGL2 GPU timer queries (`EXT_disjoint_timer_query_webgl2`) on **NVIDIA RTX 4060 Laptop GPU + AMD Ryzen 7 7435HS (144 Hz display)**:
+Measured on the production build (`dist/`) via `EXT_disjoint_timer_query_webgl2` on an **NVIDIA RTX 4060 Laptop GPU + AMD Ryzen 7 7435HS (144 Hz)**:
 
-| Profile / Viewport | Quality | Measured FPS | Measured GPU Time | Boot Volume Download |
+| Viewport | Quality | FPS | GPU Time | Boot Volume Download |
 | :--- | :---: | :---: | :---: | :---: |
-| Desktop `1920×1080` (Cumulus / Above Clouds / Dusk) | High (`56` steps, capped `1024 px` continuous TAA) | **144 FPS** | **2.7–5.7 ms** | **0 MB** |
-| Desktop `1280×720` | High (`56` steps) / Fast (`40` steps) | **144 FPS** | **4.2 ms / 3.0 ms** | **0 MB** |
-| Mobile viewport `390×844` (emulated on RTX 4060) | Fast (`40` steps, `96³` compact textures) | **144 FPS** | **2.0 ms** | **0 MB** |
+| Desktop `1920×1080` (Cumulus / Above / Dusk) | High (`56` steps, `1024 px` cloud RT + native composite) | 144 FPS | 2.7–5.7 ms | 0 MB |
+| Desktop `1280×720` | High / Fast | 144 FPS | 4.2 ms / 3.0 ms | 0 MB |
+| Mobile viewport `390×844` (emulated on RTX 4060) | Fast (`40` steps, `96³`/`48³` compact textures) | 144 FPS | 2.0 ms | 0 MB |
 
-> **Honesty note**: Mobile viewport numbers above were captured on desktop hardware with mobile DPR (`≤ 1.35×`), compact `96³`/`48³` GPU textures (~4.8 MB VRAM), and `Fast` quality auto-selected. Real-device FPS on mid-range smartphones and integrated laptop GPUs has not yet been benchmarked in hardware labs; the mobile preset is explicitly tuned (`48` steps, `0.56×` continuous raymarch + wind-compensated TAA) to avoid 2×2 checkerboard artifacts while staying lightweight on mobile GPUs.
+*Note: real physical smartphone and integrated-GPU numbers have not been measured in a device lab yet; mobile defaults (`Fast`, compact textures, DPR ≤ 1.35) are sized to stay lightweight on mobile GPUs.*
 
 ---
 
-## Quick Start
-
-### 1. Run the Web Demo Locally
+## Run Locally
 
 ```bash
 npm install
 npm run dev
 ```
 
-Build the static site (ready for **free hosting** on GitHub Pages via `.github/workflows/deploy.yml` or Vercel via `vercel.json`):
+Production build (static output in `dist/`, ready for GitHub Pages via `.github/workflows/deploy.yml` or Vercel via `vercel.json`):
 
 ```bash
 npx tsc --noEmit && npm run build
 npm run preview
 ```
 
-### 2. Use the CLI (`skyfactory`)
+---
 
-Describe a sky semantically and get a deterministic recipe + shareable URL:
+## CLI & MCP Server
+
+Describe a sky and get a deterministic recipe + shareable URL:
 
 ```bash
-npm run sky -- describe "dramatic golden hour cumulus with sun piercing cloud edges" --seed 42017
+npm run sky -- describe "golden hour cumulus with sun piercing cloud edges" --seed 42017
 ```
 
-Render and export real `.hdr` (360° Radiance HDRI) + `.png` + `.recipe.json` into any game project (uses your local Chrome/Edge/Chromium over CDP — zero external dependencies):
+Render and export real `.hdr` (360° Radiance HDRI) + `.png` + `.recipe.json` into a project folder using local Chrome/Edge over CDP (no external APIs or paid services):
 
 ```bash
-npm run sky -- export "credible dusk cumulus over alpine sky" \
+npm run sky -- export "dusk cumulus over alpine sky" \
   --seed 88421 \
   --out ./my-game/public/skies \
   --name alpine_dusk \
@@ -90,15 +88,13 @@ npm run sky -- export "credible dusk cumulus over alpine sky" \
   --snippet threejs
 ```
 
-Iterate on an existing sky recipe in plain language:
+Iterate on an existing recipe:
 
 ```bash
-npm run sky -- iterate ./my-game/public/skies/alpine_dusk.recipe.json "lower sun, more breaks, crisper cumulus" --render
+npm run sky -- iterate ./my-game/public/skies/alpine_dusk.recipe.json "lower sun, more breaks" --render
 ```
 
-### 3. Connect the Local MCP Server to a Coding Agent
-
-Add this to your MCP client config (Claude Code, Cursor, Antigravity, Windsurf, etc.):
+### MCP Server (`mcp/server.mjs`)
 
 ```json
 {
@@ -111,16 +107,11 @@ Add this to your MCP client config (Claude Code, Cursor, Antigravity, Windsurf, 
 }
 ```
 
-**Exposed MCP tools (zero dependencies, stdio JSON-RPC 2.0):**
-- `describe_sky` — Natural-language prompt + optional seed → deterministic `SkyRecipe` JSON + shareable URL.
-- `list_sky_presets` — Lists the 6 time-of-day presets (`dawn`, `morning`, `midday`, `golden`, `dusk`, `bluehour`) and 4 formations (`fair`, `broken`, `overcast`, `storm`).
-- `export_sky` — Renders and writes `<name>.hdr`, `<name>.png`, and `<name>.recipe.json` directly into a target project folder.
-- `iterate_sky` — Updates an existing `.recipe.json` with a natural-language delta and re-renders.
-- `get_engine_snippet` — Returns drop-in HDRI skybox code for `threejs`, `unity`, `unreal`, or `blender`.
+Tools: `describe_sky`, `list_sky_presets`, `export_sky`, `iterate_sky`, `get_engine_snippet`.
 
 ---
 
-## Using Exported `.hdr` Skies in Game Engines
+## Using Exported `.hdr` Files
 
 **Three.js**
 ```ts
@@ -134,31 +125,23 @@ new RGBELoader().load('/skies/alpine_dusk.hdr', (tex) => {
 });
 ```
 
-- **Unity**: Copy `.hdr` into `Assets/Skies/`, set *Texture Shape* to **Cube (Latitude-Longitude)**, assign to a `Skybox/Cubemap` material.
-- **Unreal Engine 5**: Import `.hdr` (`TC_HDR`), drop an `HDRIBackdrop` actor, assign the cubemap.
+- **Unity**: Drop `.hdr` in `Assets/Skies/`, set *Texture Shape* to **Cube (Latitude-Longitude)**, assign to a `Skybox/Cubemap` material.
+- **Unreal Engine 5**: Import `.hdr` (`TC_HDR`) and assign it to an `HDRIBackdrop` actor.
 - **Blender**: World Shader → `Environment Texture` node → load `.hdr`.
-
-> **About `.vdb` export**: Real-time Sky Factory exports `.hdr`, `.png`, `.webm`, and `.json` locally in the browser. For isolated single-cloud OpenVDB (`.vdb`) volumes, run [`colab/generate_cloud_atlas.ipynb`](colab/generate_cloud_atlas.ipynb) on Google Colab, which exports both web `.bin.gz` and full-resolution `.vdb` files.
+- **OpenVDB (`.vdb`)**: Isolated single-cloud `.vdb` volumes can be regenerated on Google Colab using [`colab/generate_cloud_atlas.ipynb`](colab/generate_cloud_atlas.ipynb).
 
 ---
 
-## How It Works (Honest Engineering — Zero ML Overpromises)
+## Architecture
 
-There is **no neural network, no diffusion model, and no ML training** in Cloud Atlas. Every pixel is generated deterministically and locally by real-time graphics math and optional offline fluid simulation:
+No neural networks or cloud inference — all rendering and simulation run deterministically in real-time shaders and classic fluid math:
 
-1. **Sky Factory Engine (`src/weather/`, `src/shaders/skyscapeCloudShader.ts`)**:
-   - Curved-Earth spherical cloud shell (`R = 6371 km`, base `1.6 km`, top `4.8 km`).
-   - GPU-baked periodic 3D Perlin-Worley + Worley detail textures (`128³`/`64³` on desktop; `96³`/`48³` on mobile) and a `512²` 2D weather/hole map re-baked on GPU in `< 0.3 ms` per seed.
-   - Continuous sub-resolution raymarching (`0.56×` / `0.74×` / `0.88×`) with distance-adaptive fine in-cloud stepping (`48–160 m` inside nearby clouds), unified world-space wind advection, and 3×3 variance-clamped TAA (zero 2×2 Bayer checkerboard grid).
-   - 3D convective domain warping, Dual-Regime density (crisp `firmCore` + soft atmospheric `vaporFringe`), real 3D vertical sky occlusion (`upOcc`), dual-lobe Henyey-Greenstein phase function, 4-octave multiple scattering, backlit silver/golden rim scattering, and a 360° equirectangular linear Float32 HDR output mode for `.hdr` encoding.
-2. **Optional Single-Voxel Fluid Atlas (`public/volumes/`, `colab/generate_cloud_atlas.ipynb`)**:
-   - 14 pre-simulated `.bin.gz` cloud volumes generated by a PyTorch CUDA 3D Navier-Stokes fluid solver (MacCormack advection, buoyancy, vorticity confinement, FFT pressure projection, curl noise) — lazy-loaded only if you switch to **Single Voxel** mode.
-3. **What AI agents actually did**:
-   - AI coding agents architected the WebGL2 shaders, fluid simulation notebook, and HDRI encoder, then ran automated headless visual-inspection loops to catch and fix real defects (horizon banding, twilight shadow color casts, HDRI Y-orientation, and mobile HUD overflow) — and now drive the same engine programmatically via the CLI and MCP server.
+- **Sky Renderer (`src/weather/`, `src/shaders/skyscapeCloudShader.ts`)**: Spherical Earth cloud shell (`R = 6371 km`), GPU-baked 3D Perlin-Worley/Worley textures, `< 0.3 ms` per-seed 2D weather re-bake, continuous sub-resolution raymarching with distance-adaptive in-cloud stepping, Dual-Regime density (`firmCore` + `vaporFringe`), 3D sky occlusion, 4-octave multiple scattering, and 360° linear Float32 equirectangular HDR output.
+- **Single Cloud Specimens (`public/volumes/`, `colab/generate_cloud_atlas.ipynb`)**: 14 gzipped `Uint8` density grids simulated with a PyTorch CUDA 3D Navier-Stokes solver (MacCormack advection, buoyancy, vorticity confinement, FFT pressure projection) and rendered via `src/shaders/cloudShader.ts`.
 
 ---
 
 ## License
 
-- **Source Code**: [MIT License](LICENSE)
-- **Generated Skies (`.hdr`, `.png`, `.webm`, `.json`) & Pre-simulated Volumes (`.bin.gz`, `.vdb`)**: CC0 1.0 Universal (Public Domain) — free for commercial and open-source games.
+- **Code**: [MIT License](LICENSE)
+- **Exported Skies & Simulated Volumes**: CC0 1.0 Universal (Public Domain)

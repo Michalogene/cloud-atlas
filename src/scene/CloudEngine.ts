@@ -219,6 +219,14 @@ function createVolume3DTexture(
   return tex;
 }
 
+export interface SunScreenState {
+  x: number;
+  y: number;
+  visible: boolean;
+  dragging: boolean;
+  hovering: boolean;
+}
+
 const DEFAULT_ORBIT_TARGET = new THREE.Vector3(0.0, 0.03, 0.0);
 const DEFAULT_ORBIT_YAW = 0.42;
 const DEFAULT_ORBIT_PITCH = -0.075;
@@ -261,6 +269,13 @@ export class CloudEngine {
   private timelapseEmitAccum = 0.0;
   private readonly onTimelapseSync?: (update: TimelapseSyncUpdate) => void;
   private readonly onSunDrag?: (sunElevation: number, sunAzimuth: number) => void;
+  private readonly onSunScreenUpdate?: (state: SunScreenState) => void;
+  private grabbingSun = false;
+  private hoveringSun = false;
+  private sunScreenX = -9999;
+  private sunScreenY = -9999;
+  private sunScreenVisible = false;
+  private lastSunEmitTime = 0;
 
   // Post-processing passes (Temporal Reprojection + 2x2 Skyscape Reconstruct + Physical Sky Composite)
   private readonly resolveMaterial: THREE.ShaderMaterial;
@@ -342,6 +357,10 @@ export class CloudEngine {
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
   private readonly tmpMove = new THREE.Vector3();
   private readonly tmpSunDir = new THREE.Vector3();
+  private readonly tmpSunProj = new THREE.Vector3();
+  private readonly tmpRayNdc = new THREE.Vector4();
+  private readonly tmpRayView = new THREE.Vector3();
+  private readonly tmpRayWorld = new THREE.Vector3();
   private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
   private readonly tmpDrawSize = new THREE.Vector2();
 
@@ -350,13 +369,15 @@ export class CloudEngine {
     initialParams: RenderParams,
     onStats?: (stats: EngineStats) => void,
     onTimelapseSync?: (update: TimelapseSyncUpdate) => void,
-    onSunDrag?: (sunElevation: number, sunAzimuth: number) => void
+    onSunDrag?: (sunElevation: number, sunAzimuth: number) => void,
+    onSunScreenUpdate?: (state: SunScreenState) => void
   ) {
     this.canvas = canvas;
     this.params = { ...initialParams };
     this.onStats = onStats;
     this.onTimelapseSync = onTimelapseSync;
     this.onSunDrag = onSunDrag;
+    this.onSunScreenUpdate = onSunScreenUpdate;
     this.isCompactMobile =
       typeof window !== 'undefined' &&
       (window.innerWidth < 768 ||
@@ -1318,10 +1339,83 @@ export class CloudEngine {
     this.camera.updateMatrixWorld();
     this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
     this.renderFrameInternal(dt);
+    this.updateSunScreenProjection(now);
 
     const cpuElapsed = performance.now() - cpuStart;
     this.currentCpuMs = this.currentCpuMs * 0.9 + cpuElapsed * 0.1;
   };
+
+  /** Projects the 3D sun direction onto CSS screen pixels so users can grab & drag the sun directly! */
+  private updateSunScreenProjection(now: number): void {
+    if (!this.onSunScreenUpdate) return;
+    // Project a distant point along uSunDir relative to the camera
+    this.tmpSunProj.copy(this.camera.position).addScaledVector(this.tmpSunDir, 100.0);
+    this.tmpSunProj.project(this.camera);
+
+    // Check if sun is in front of camera (dot > 0.05) and inside NDC bounds
+    this.camera.getWorldDirection(this.tmpForward);
+    const inFront = this.tmpForward.dot(this.tmpSunDir) > 0.08;
+    const width = Math.max(1, window.innerWidth);
+    const height = Math.max(1, window.innerHeight);
+    const sx = (this.tmpSunProj.x * 0.5 + 0.5) * width;
+    const sy = (-this.tmpSunProj.y * 0.5 + 0.5) * height;
+    const onScreen =
+      inFront &&
+      this.tmpSunProj.z >= -1 &&
+      this.tmpSunProj.z <= 1 &&
+      sx >= -60 &&
+      sx <= width + 60 &&
+      sy >= -60 &&
+      sy <= height + 60;
+
+    const changed =
+      onScreen !== this.sunScreenVisible ||
+      Math.abs(sx - this.sunScreenX) > 0.5 ||
+      Math.abs(sy - this.sunScreenY) > 0.5;
+
+    this.sunScreenX = sx;
+    this.sunScreenY = sy;
+    this.sunScreenVisible = onScreen;
+
+    if (changed || this.grabbingSun || now - this.lastSunEmitTime > 120) {
+      this.lastSunEmitTime = now;
+      this.onSunScreenUpdate({
+        x: sx,
+        y: sy,
+        visible: onScreen,
+        dragging: this.grabbingSun,
+        hovering: this.hoveringSun,
+      });
+    }
+  }
+
+  /** Converts a screen pointer (clientX, clientY) directly into an exact 3D sun direction (elevation & azimuth) */
+  private setSunFromPointer(clientX: number, clientY: number): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const ndcX = ((clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
+    const ndcY = -((clientY - rect.top) / Math.max(1, rect.height)) * 2 + 1;
+
+    this.tmpRayNdc.set(ndcX, ndcY, 1.0, 1.0).applyMatrix4(this.camera.projectionMatrixInverse);
+    this.tmpRayView.set(this.tmpRayNdc.x, this.tmpRayNdc.y, this.tmpRayNdc.z).divideScalar(this.tmpRayNdc.w).normalize();
+    this.tmpRayWorld.copy(this.tmpRayView).transformDirection(this.camera.matrixWorld).normalize();
+
+    const rawElev = Math.asin(THREE.MathUtils.clamp(this.tmpRayWorld.y, -0.999, 0.999)) / DEG2RAD;
+    const nextEl = THREE.MathUtils.clamp(rawElev, -6, 82);
+    const nextAz = (((Math.atan2(this.tmpRayWorld.x, this.tmpRayWorld.z) / DEG2RAD) % 360) + 360) % 360;
+
+    this.params.manualSun = true;
+    this.params.sunElevation = nextEl;
+    this.params.sunAzimuth = nextAz;
+    this.paramMotion = 1.0;
+    this.syncUniforms();
+    this.onSunDrag?.(nextEl, nextAz);
+  }
+
+  private isPointerOnSun(clientX: number, clientY: number): boolean {
+    if (!this.sunScreenVisible) return false;
+    const hitRadius = this.isCompactMobile ? 52 : 44;
+    return Math.hypot(clientX - this.sunScreenX, clientY - this.sunScreenY) <= hitRadius;
+  }
 
   private renderFrameInternal(dt: number): void {
     this.advanceDynamicWeather(dt);
@@ -1491,11 +1585,29 @@ export class CloudEngine {
     if (this.activePointers.size === 2) {
       const pts = Array.from(this.activePointers.values());
       this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      this.grabbingSun = false;
     }
     this.draggingButton = e.pointerType === 'mouse' ? e.button : 0;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     this.canvas.setPointerCapture(e.pointerId);
+
+    // Direct Sun Grab: clicking/touching directly on the sun disc lets you drag the sun 1:1 across the sky!
+    if (
+      this.activePointers.size === 1 &&
+      this.draggingButton === 0 &&
+      (this.params.sunDragMode || e.altKey || this.isPointerOnSun(e.clientX, e.clientY))
+    ) {
+      this.grabbingSun = true;
+      this.setSunFromPointer(e.clientX, e.clientY);
+      this.onSunScreenUpdate?.({
+        x: this.sunScreenX,
+        y: this.sunScreenY,
+        visible: this.sunScreenVisible,
+        dragging: true,
+        hovering: true,
+      });
+    }
   };
 
   private onPointerMove = (e: PointerEvent): void => {
@@ -1503,17 +1615,42 @@ export class CloudEngine {
       this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
 
-    // 2-finger touch pinch -> smooth altitude climb/descend & FOV glide in Skyscape
-    if (this.activePointers.size === 2 && this.params.viewMode === 'skyscape') {
+    // Track hover state over the sun disc even when not dragging (for tactile magnetic halo & cursor!)
+    if (this.draggingButton === null && e.pointerType === 'mouse') {
+      const over = this.isPointerOnSun(e.clientX, e.clientY);
+      if (over !== this.hoveringSun) {
+        this.hoveringSun = over;
+        this.canvas.style.cursor = over ? 'grab' : '';
+        this.onSunScreenUpdate?.({
+          x: this.sunScreenX,
+          y: this.sunScreenY,
+          visible: this.sunScreenVisible,
+          dragging: false,
+          hovering: over,
+        });
+      }
+      return;
+    }
+
+    // 2-finger touch pinch -> smooth altitude climb/descend in Skyscape or zoom in Single
+    if (this.activePointers.size === 2) {
       const pts = Array.from(this.activePointers.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       if (this.lastPinchDist > 1) {
         const delta = dist - this.lastPinchDist;
-        this.skyCamPosGoal.y = THREE.MathUtils.clamp(
-          this.skyCamPosGoal.y + delta * 0.012,
-          0.12,
-          10.0
-        );
+        if (this.params.viewMode === 'skyscape') {
+          this.skyCamPosGoal.y = THREE.MathUtils.clamp(
+            this.skyCamPosGoal.y + delta * 0.012,
+            0.12,
+            10.0
+          );
+        } else {
+          this.orbitDistGoal = THREE.MathUtils.clamp(
+            this.orbitDistGoal * Math.exp(-delta * 0.004),
+            this.singleMinOrbitDist,
+            9.0
+          );
+        }
       }
       this.lastPinchDist = dist;
       return;
@@ -1525,26 +1662,9 @@ export class CloudEngine {
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
 
-    // Direct Sun Drag mode (or Alt + Drag on desktop): move the sun live across the sky!
-    if (
-      this.params.viewMode === 'skyscape' &&
-      (this.params.sunDragMode || e.altKey) &&
-      this.draggingButton === 0
-    ) {
-      const curEl = this.params.manualSun
-        ? this.params.sunElevation
-        : this.currentSkyAtm.sunElevationDeg;
-      const curAz = this.params.manualSun
-        ? this.params.sunAzimuth
-        : this.currentSkyAtm.sunAzimuthDeg;
-      const nextEl = THREE.MathUtils.clamp(curEl - dy * 0.24, -6, 80);
-      const nextAz = (((curAz + dx * 0.35) % 360) + 360) % 360;
-      this.params.manualSun = true;
-      this.params.sunElevation = nextEl;
-      this.params.sunAzimuth = nextAz;
-      this.paramMotion = 1.0;
-      this.syncUniforms();
-      this.onSunDrag?.(nextEl, nextAz);
+    // Direct 1:1 Sun Grab & Drag (works in BOTH Sky and Single Specimen modes!)
+    if (this.grabbingSun) {
+      this.setSunFromPointer(e.clientX, e.clientY);
       return;
     }
 
@@ -1595,6 +1715,16 @@ export class CloudEngine {
     this.activePointers.delete(e.pointerId);
     if (this.activePointers.size < 2) {
       this.lastPinchDist = 0;
+    }
+    if (this.grabbingSun) {
+      this.grabbingSun = false;
+      this.onSunScreenUpdate?.({
+        x: this.sunScreenX,
+        y: this.sunScreenY,
+        visible: this.sunScreenVisible,
+        dragging: false,
+        hovering: this.hoveringSun,
+      });
     }
     if (this.activePointers.size === 0 && this.draggingButton !== null) {
       this.draggingButton = null;

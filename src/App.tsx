@@ -1,6 +1,6 @@
-import { StrictMode, useCallback, useEffect, useRef, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { CloudEngine } from './scene/CloudEngine';
+import { CloudEngine, SunScreenState } from './scene/CloudEngine';
 import {
   AltitudePresetId,
   CameraMode,
@@ -19,7 +19,6 @@ import {
 import {
   ALTITUDE_VIEW_PRESETS,
   WEATHER_REGIMES,
-  evaluateWeatherTimelapse,
   formatAltitude,
   formatTimeOfDay,
 } from './weather/WeatherSystem';
@@ -51,6 +50,21 @@ const QUALITY_OPTIONS: { id: QualityPreset; label: string }[] = [
   { id: 'ultra', label: 'Ultra' },
 ];
 
+interface ArchetypeGroup {
+  key: string;
+  label: string;
+  prefix: string;
+}
+
+const SPECIMEN_ARCHETYPES: ArchetypeGroup[] = [
+  { key: 'congestus', label: 'Cumulus', prefix: 'cumulus_congestus_' },
+  { key: 'humilis', label: 'Fair Puff', prefix: 'cumulus_humilis_' },
+  { key: 'stratocumulus', label: 'Strato', prefix: 'stratocumulus_field_' },
+  { key: 'anvil', label: 'Supercell', prefix: 'cumulonimbus_anvil_' },
+  { key: 'kh', label: 'Kelvin-Helmholtz', prefix: 'kelvin_helmholtz_' },
+  { key: 'lenticularis', label: 'Lenticular', prefix: 'lenticularis_' },
+];
+
 function detectIsMobile(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -63,14 +77,15 @@ function buildInitialState(): {
   params: RenderParams;
   initialRecipe: SkyRecipe;
   hasUrlParams: boolean;
+  initialVolumeId: string | null;
   isMobile: boolean;
 } {
   const isMobile = detectIsMobile();
   const search = typeof window !== 'undefined' ? window.location.search || window.location.hash : '';
-  const { recipe, hasUrlParams } = decodeRecipeFromSearch(search);
+  const { recipe, hasUrlParams, initialMode, initialVolumeId } = decodeRecipeFromSearch(search);
 
   const params: RenderParams = {
-    viewMode: 'skyscape',
+    viewMode: initialMode,
     seed: recipe.seed,
     preset: 'midday',
     weatherRegime: recipe.regime,
@@ -98,7 +113,7 @@ function buildInitialState(): {
     turntable: false,
   };
 
-  return { params, initialRecipe: recipe, hasUrlParams, isMobile };
+  return { params, initialRecipe: recipe, hasUrlParams, initialVolumeId, isMobile };
 }
 
 function formatResolution(res: [number, number, number]): string {
@@ -132,6 +147,75 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/* Crisp 1.5px monochrome hairline icons */
+const IconShuffle = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M16 3h5v5" />
+    <path d="M4 20 21 3" />
+    <path d="M21 16v5h-5" />
+    <path d="m15 15 6 6" />
+    <path d="m4 4 5 5" />
+  </svg>
+);
+
+const IconFly = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M22 2 11 13" />
+    <path d="m22 2-7 20-4-9-9-4Z" />
+  </svg>
+);
+
+const IconPlay = () => (
+  <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M6 4.5v15l13-7.5-13-7.5Z" />
+  </svg>
+);
+
+const IconStop = () => (
+  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <rect x="5" y="5" width="14" height="14" rx="2.5" />
+  </svg>
+);
+
+const IconDownload = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" y1="15" x2="12" y2="3" />
+  </svg>
+);
+
+const IconSliders = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <line x1="4" y1="6" x2="20" y2="6" />
+    <line x1="4" y1="12" x2="20" y2="12" />
+    <line x1="4" y1="18" x2="20" y2="18" />
+    <circle cx="9" cy="6" r="2" fill="currentColor" />
+    <circle cx="15" cy="12" r="2" fill="currentColor" />
+    <circle cx="11" cy="18" r="2" fill="currentColor" />
+  </svg>
+);
+
+const IconLink = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+    <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+  </svg>
+);
+
+const IconSpin = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M21 12a9 9 0 1 1-3-6.7" />
+    <polyline points="21 3 21 9 15 9" />
+  </svg>
+);
+
+const IconClose = () => (
+  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
+    <path d="M18 6 6 18M6 6l12 12" />
+  </svg>
+);
+
 interface SkyFactoryBridge {
   applyRecipe: (recipe: SkyRecipe) => void;
   setQuality: (q: QualityPreset) => void;
@@ -154,20 +238,30 @@ function App() {
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<CloudEngine | null>(null);
+  const sunReticleRef = useRef<HTMLDivElement | null>(null);
   const sweepRafRef = useRef<number>(0);
   const manifestFetchedRef = useRef(false);
 
   const [isMobile, setIsMobile] = useState(boot.isMobile);
   const [volumes, setVolumes] = useState<VolumeEntry[]>([]);
-  const [activeVolumeId, setActiveVolumeId] = useState<string>('');
+  const [activeVolumeId, setActiveVolumeId] = useState<string>(boot.initialVolumeId ?? '');
   const [params, setParams] = useState<RenderParams>(boot.params);
   const [seedInput, setSeedInput] = useState<string>(String(boot.params.seed));
   const [activeAltitude, setActiveAltitude] = useState<AltitudePresetId>('below');
-  const [collapsed, setCollapsed] = useState<boolean>(boot.isMobile);
+  const [panelOpen, setPanelOpen] = useState<boolean>(false);
+  const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
   const [sweeping, setSweeping] = useState<boolean>(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [showSunHint, setShowSunHint] = useState<boolean>(!boot.hasUrlParams);
+  const [sunUi, setSunUi] = useState<SunScreenState>({
+    x: -999,
+    y: -999,
+    visible: false,
+    dragging: false,
+    hovering: false,
+  });
   const [stats, setStats] = useState<EngineStats>({
     fps: 60,
     gpuMs: null,
@@ -176,18 +270,30 @@ function App() {
     renderWidth: 0,
     renderHeight: 0,
     altitudeKm: boot.initialRecipe.altitudeKm,
-    loading: false,
+    loading: boot.params.viewMode === 'single',
     error: null,
   });
 
   const activeVolume = volumes.find((v) => v.id === activeVolumeId) ?? null;
   const activeTimePreset = findMatchingTimePreset(params.timeOfDay, params.manualSun);
 
+  const activeArchetype = useMemo(() => {
+    if (!activeVolumeId) return SPECIMEN_ARCHETYPES[0];
+    return (
+      SPECIMEN_ARCHETYPES.find((g) => activeVolumeId.startsWith(g.prefix)) ?? SPECIMEN_ARCHETYPES[0]
+    );
+  }, [activeVolumeId]);
+
+  const activeArchetypeVariants = useMemo(
+    () => volumes.filter((v) => v.id.startsWith(activeArchetype.prefix)),
+    [volumes, activeArchetype]
+  );
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
-    }, 2600);
+    }, 2400);
   }, []);
 
   const stopSweep = useCallback(() => {
@@ -198,11 +304,8 @@ function App() {
     setSweeping(false);
   }, []);
 
-  /**
-   * 3-second signature gesture: sweeps the entire sky seamlessly from Dawn (06:05) -> Midday -> Golden -> Dusk (19:05)
-   */
   const playSignatureSweep = useCallback(
-    (durationMs = 2900, startHour = 6.1, endHour = 18.88) => {
+    (durationMs = 2800, startHour = 6.2, endHour = 17.55) => {
       stopSweep();
       setSweeping(true);
       const t0 = performance.now();
@@ -232,18 +335,24 @@ function App() {
     [stopSweep]
   );
 
-  // Track viewport breakpoint cleanly and auto-collapse Studio drawer on narrow mobile screens
   useEffect(() => {
     const onResize = () => {
       const mobile = detectIsMobile();
       setIsMobile(mobile);
-      if (mobile) setCollapsed(true);
+      if (mobile) setPanelOpen(false);
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
-  // Boot Three.js CloudEngine once (0 MB volume download at boot!)
+  // Auto-fade the whisper "Drag the sun" hint after the intro reveal finishes
+  useEffect(() => {
+    if (!showSunHint) return;
+    const t = window.setTimeout(() => setShowSunHint(false), 7500);
+    return () => window.clearTimeout(t);
+  }, [showSunHint]);
+
+  // Boot Three.js CloudEngine once
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -273,22 +382,41 @@ function App() {
         },
         (sunElevation, sunAzimuth) => {
           stopSweep();
+          setShowSunHint(false);
           setParams((prev) => ({
             ...prev,
             manualSun: true,
             sunElevation,
             sunAzimuth,
           }));
+        },
+        (sunState) => {
+          // Imperative DOM transform for 144Hz zero-re-render sun reticle tracking!
+          const el = sunReticleRef.current;
+          if (el) {
+            el.style.transform = `translate3d(${sunState.x}px, ${sunState.y}px, 0)`;
+          }
+          setSunUi((prev) => {
+            if (
+              prev.visible === sunState.visible &&
+              prev.dragging === sunState.dragging &&
+              prev.hovering === sunState.hovering
+            ) {
+              return prev;
+            }
+            return sunState;
+          });
         }
       );
 
-      // Apply exact initial Skyscape camera pose from URL or default recipe
-      engine.setCameraPose(
-        [0, boot.initialRecipe.altitudeKm, 0],
-        (boot.initialRecipe.yawDeg * Math.PI) / 180,
-        (boot.initialRecipe.pitchDeg * Math.PI) / 180,
-        boot.initialRecipe.fov
-      );
+      if (boot.params.viewMode === 'skyscape') {
+        engine.setCameraPose(
+          [0, boot.initialRecipe.altitudeKm, 0],
+          (boot.initialRecipe.yawDeg * Math.PI) / 180,
+          (boot.initialRecipe.pitchDeg * Math.PI) / 180,
+          boot.initialRecipe.fov
+        );
+      }
 
       engineRef.current = engine;
       const win = window as unknown as {
@@ -299,6 +427,7 @@ function App() {
       win.__skyFactory = {
         applyRecipe: (recipe: SkyRecipe) => {
           stopSweep();
+          setShowSunHint(false);
           engine.applySkyRecipe(recipe);
           setSeedInput(String(recipe.seed));
           setParams((prev) => ({
@@ -325,7 +454,7 @@ function App() {
         setHudVisible: (visible: boolean) => {
           setHudVisible(visible);
         },
-        renderConverged: (frames = 8) => {
+        renderConverged: (frames = 14) => {
           engine.renderConvergedFrames(frames);
         },
         renderHDRBase64: (width = 2048, height = 1024, samples = 4) => {
@@ -353,12 +482,12 @@ function App() {
       return;
     }
 
-    // Play the 3-second Dawn -> Golden/Afternoon signature sweep on fresh visit (skipped when opened via shareable seed URL)
+    // Smooth 2.8s Dawn -> Golden Hour signature sweep ending with the sun framed right next to a cumulus edge!
     let introTimer = 0;
-    if (!boot.hasUrlParams) {
+    if (!boot.hasUrlParams && boot.params.viewMode === 'skyscape') {
       introTimer = window.setTimeout(() => {
-        playSignatureSweep(2800, 6.25, 16.4);
-      }, 260);
+        playSignatureSweep(2800, 6.25, 17.55);
+      }, 220);
     }
 
     return () => {
@@ -375,7 +504,7 @@ function App() {
     };
   }, [boot, playSignatureSweep, stopSweep]);
 
-  // Lazy-load Single mode volume manifest ONLY if user explicitly opens Single mode!
+  // Lazy-load fluid-simulated Specimen manifest only when Cloud mode is opened
   useEffect(() => {
     if (params.viewMode !== 'single' || manifestFetchedRef.current) return;
     manifestFetchedRef.current = true;
@@ -387,7 +516,10 @@ function App() {
       .then((manifest) => {
         if (!manifest.volumes?.length) return;
         setVolumes(manifest.volumes);
-        setActiveVolumeId(manifest.volumes[0].id);
+        setActiveVolumeId((prev) => {
+          if (prev && manifest.volumes.some((v) => v.id === prev)) return prev;
+          return manifest.volumes[0].id;
+        });
       })
       .catch((err) => {
         setStats((prev) => ({
@@ -398,7 +530,7 @@ function App() {
       });
   }, [params.viewMode]);
 
-  // Load selected volume in Single mode & apply its dedicated shaderProfile
+  // Load selected Specimen volume & apply its calibrated shaderProfile
   useEffect(() => {
     if (params.viewMode !== 'single' || !activeVolume || !engineRef.current) return;
     const prof = activeVolume.shaderProfile;
@@ -419,12 +551,10 @@ function App() {
     void engineRef.current.loadVolume(activeVolume);
   }, [activeVolume, params.viewMode]);
 
-  // Push render parameters to engine
   useEffect(() => {
     engineRef.current?.updateParams(params);
   }, [params]);
 
-  // Sync current SkyRecipe to shareable URL (debounced so dragging sliders stays 100% smooth)
   const buildCurrentRecipe = useCallback((): SkyRecipe => {
     const pose = engineRef.current?.getCameraPose() ?? {
       altitudeKm: boot.initialRecipe.altitudeKm,
@@ -452,15 +582,24 @@ function App() {
     };
   }, [boot.initialRecipe, params]);
 
+  // Keep shareable URL cleanly updated in BOTH Sky and Cloud Specimen modes
   useEffect(() => {
-    if (params.viewMode !== 'skyscape' || sweeping) return;
+    if (sweeping) return;
     const timer = window.setTimeout(() => {
-      const sp = encodeRecipeToSearchParams(buildCurrentRecipe());
-      const nextUrl = `${window.location.pathname}?${sp.toString()}`;
-      window.history.replaceState(null, '', nextUrl);
-    }, 250);
+      if (params.viewMode === 'skyscape') {
+        const sp = encodeRecipeToSearchParams(buildCurrentRecipe());
+        window.history.replaceState(null, '', `${window.location.pathname}?${sp.toString()}`);
+      } else if (activeVolumeId) {
+        const sp = new URLSearchParams();
+        sp.set('mode', 'cloud');
+        sp.set('vol', activeVolumeId);
+        sp.set('sunEl', params.sunElevation.toFixed(1));
+        sp.set('sunAz', String(Math.round(params.sunAzimuth)));
+        window.history.replaceState(null, '', `${window.location.pathname}?${sp.toString()}`);
+      }
+    }, 260);
     return () => window.clearTimeout(timer);
-  }, [buildCurrentRecipe, params.viewMode, sweeping]);
+  }, [activeVolumeId, buildCurrentRecipe, params.sunAzimuth, params.sunElevation, params.viewMode, sweeping]);
 
   const jumpAltitude = (presetId: AltitudePresetId) => {
     setActiveAltitude(presetId);
@@ -508,22 +647,45 @@ function App() {
     }));
   };
 
+  const selectSpecimenArchetype = (group: ArchetypeGroup) => {
+    const matching = volumes.filter((v) => v.id.startsWith(group.prefix));
+    if (!matching.length) return;
+    const curIdx = matching.findIndex((v) => v.id === activeVolumeId);
+    const next = curIdx >= 0 ? matching[(curIdx + 1) % matching.length] : matching[0];
+    setActiveVolumeId(next.id);
+  };
+
   const handleCopyShareUrl = async () => {
-    const recipe = buildCurrentRecipe();
-    const sp = encodeRecipeToSearchParams(recipe);
-    const shareUrl = `${window.location.origin}${window.location.pathname}?${sp.toString()}`;
-    window.history.replaceState(null, '', `?${sp.toString()}`);
+    let query = '';
+    let label = '';
+    if (params.viewMode === 'skyscape') {
+      const recipe = buildCurrentRecipe();
+      query = encodeRecipeToSearchParams(recipe).toString();
+      label = `Link copied · #${recipe.seed}`;
+    } else {
+      const sp = new URLSearchParams();
+      sp.set('mode', 'cloud');
+      if (activeVolumeId) sp.set('vol', activeVolumeId);
+      sp.set('sunEl', params.sunElevation.toFixed(1));
+      sp.set('sunAz', String(Math.round(params.sunAzimuth)));
+      query = sp.toString();
+      label = `Link copied · ${activeVolume?.name ?? 'Specimen'}`;
+    }
+    const shareUrl = `${window.location.origin}${window.location.pathname}?${query}`;
+    window.history.replaceState(null, '', `?${query}`);
+    setExportOpen(false);
     try {
       await navigator.clipboard.writeText(shareUrl);
-      showToast(`Link copied · Seed #${recipe.seed}`);
+      showToast(label);
     } catch {
-      showToast(`URL updated · Seed #${recipe.seed}`);
+      showToast('URL updated');
     }
   };
 
   const handleExportPNG = async () => {
     if (!engineRef.current || exportStatus) return;
-    setExportStatus('PNG…');
+    setExportOpen(false);
+    setExportStatus('PNG');
     try {
       const file = await exportSkyPNG(engineRef.current, params.seed);
       showToast(`Saved ${file}`);
@@ -536,11 +698,12 @@ function App() {
 
   const handleExportHDRI = async (width: number, height: number) => {
     if (!engineRef.current || exportStatus) return;
-    setExportStatus(`HDRI ${width === 4096 ? '4K' : '2K'}…`);
+    setExportOpen(false);
+    setExportStatus(width === 4096 ? 'HDRI 4K' : 'HDRI 2K');
     try {
       const res = await exportSkyHDRI(engineRef.current, params.seed, width, height);
       const mb = (res.bytes / (1024 * 1024)).toFixed(1);
-      showToast(`Saved ${res.filename} (${mb} MB, peak ${res.peakLuminance.toFixed(1)}×)`);
+      showToast(`Saved .hdr (${mb} MB)`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'HDRI export failed');
     } finally {
@@ -550,10 +713,11 @@ function App() {
 
   const handleExportVideo = async () => {
     if (!engineRef.current || exportStatus) return;
+    setExportOpen(false);
     stopSweep();
     const prevTime = params.timeOfDay;
     const prevManual = params.manualSun;
-    setExportStatus('Video 0%');
+    setExportStatus('REC 0%');
     try {
       const file = await exportDawnToDuskVideo(
         engineRef.current,
@@ -569,7 +733,7 @@ function App() {
             sunAzimuth: solar.sunAzimuth,
           }));
         },
-        (pct) => setExportStatus(`Video ${pct}%`),
+        (pct) => setExportStatus(`REC ${pct}%`),
         4000
       );
       showToast(`Saved ${file}`);
@@ -582,11 +746,12 @@ function App() {
   };
 
   const handleExportJSON = () => {
+    setExportOpen(false);
     const file = exportRecipeJSON(buildCurrentRecipe());
     showToast(`Saved ${file}`);
   };
 
-  // Global keyboard shortcuts: H HUD, R Random Seed, T Turntable, S Single/Skyscape, 1/2/3 Altitude
+  // Silent power-user shortcuts: H cinema HUD toggle, R random seed, T spin, S mode, 1/2/3 altitude
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -608,11 +773,7 @@ function App() {
         }));
       } else if (key === 's' && params.cameraMode !== 'fly') {
         e.preventDefault();
-        setParams((p) => ({
-          ...p,
-          viewMode: p.viewMode === 'single' ? 'skyscape' : 'single',
-          timelapsePlaying: p.viewMode === 'skyscape' ? false : p.timelapsePlaying,
-        }));
+        setViewMode(params.viewMode === 'single' ? 'skyscape' : 'single');
       } else if (params.viewMode === 'skyscape') {
         if (key === '1') {
           e.preventDefault();
@@ -632,6 +793,7 @@ function App() {
 
   const setViewMode = (viewMode: ViewMode) => {
     stopSweep();
+    setExportOpen(false);
     setParams((prev) => ({
       ...prev,
       viewMode,
@@ -646,7 +808,7 @@ function App() {
           : activeVolume?.shaderProfile?.density ?? WEATHER_PRESETS[prev.preset].density,
       detail:
         viewMode === 'skyscape'
-          ? 0.68
+          ? 0.64
           : activeVolume?.shaderProfile?.erosionStrength ?? WEATHER_PRESETS[prev.preset].detail,
     }));
   };
@@ -663,7 +825,7 @@ function App() {
       cloudType: prof.defaultCloudType,
       windSpeed: prof.defaultWindSpeed,
       density: regime === 'storm' ? 3.2 : 2.85,
-      detail: 0.68,
+      detail: 0.64,
     }));
   };
 
@@ -693,138 +855,165 @@ function App() {
   const setResolutionScale = (resolutionScale: ResolutionScale) =>
     setParams((prev) => ({ ...prev, resolutionScale }));
 
-  const timelapseInfo = evaluateWeatherTimelapse(params.timelapseProgress);
-
   return (
     <div className="atlas-root">
       <canvas
         ref={canvasRef}
-        className={`atlas-canvas ${params.sunDragMode ? 'is-sun-drag' : ''}`}
+        className={`atlas-canvas ${sunUi.dragging ? 'is-grabbing' : ''}`}
         onPointerDown={() => {
           if (sweeping) stopSweep();
+          if (exportOpen) setExportOpen(false);
         }}
       />
 
-      {/* Toast feedback */}
+      {/* Direct tactile Sun Grab Reticle (tracks 3D sun 1:1 on screen in BOTH Sky & Cloud modes!) */}
+      <div
+        ref={sunReticleRef}
+        className={`sun-reticle ${
+          hudVisible && sunUi.visible ? 'is-visible' : ''
+        } ${sunUi.hovering ? 'is-hover' : ''} ${sunUi.dragging ? 'is-dragging' : ''} ${
+          showSunHint && !sweeping && sunUi.visible ? 'is-hint' : ''
+        }`}
+        aria-hidden="true"
+      >
+        <div className="sun-ring" />
+        {(sunUi.dragging || (showSunHint && !sweeping)) && (
+          <span className="sun-label mono">
+            {sunUi.dragging ? `${Math.round(params.sunElevation)}°` : 'Drag sun'}
+          </span>
+        )}
+      </div>
+
+      {/* Subtle Toast */}
       {toast && (
         <div className="toast-pill glass mono" role="status" aria-live="polite">
           {toast}
         </div>
       )}
 
-      {/* Top-left compact brand + quick Seed & Share bar */}
-      <header className={`top-bar ${hudVisible ? '' : 'is-hidden'}`}>
-        <div className="brand-pill glass">
-          <span className="brand-dot" aria-hidden="true" />
-          <span className="brand-name">Cloud Atlas</span>
-          {params.viewMode === 'skyscape' && (
-            <>
-              <span className="sep">·</span>
-              <span className="mono seed-badge" title="Current deterministic sky seed">
-                #{params.seed}
-              </span>
-            </>
-          )}
-        </div>
-
-        {params.viewMode === 'skyscape' && (
-          <div className="quick-actions glass">
+      {/* Top Navigation: Whisper-minimal Wordmark + Sky/Cloud Mode Switch + Export & Controls Icons */}
+      <header className={`top-chrome ${hudVisible ? '' : 'is-hidden'}`}>
+        <div className="top-left">
+          <span className="wordmark">Cloud Atlas</span>
+          <div className="mode-pill glass" role="tablist" aria-label="View mode">
             <button
               type="button"
-              className="dock-btn"
-              onClick={handleRandomSeed}
-              title="Generate a new random sky (R)"
+              role="tab"
+              aria-selected={params.viewMode === 'skyscape'}
+              className={`mode-btn ${params.viewMode === 'skyscape' ? 'is-active' : ''}`}
+              onClick={() => setViewMode('skyscape')}
             >
-              New Sky
+              Sky
             </button>
             <button
               type="button"
-              className={`dock-btn ${params.autoFly ? 'is-active' : ''}`}
-              onClick={() => setParams((p) => ({ ...p, autoFly: !p.autoFly }))}
-              title="Smoothly fly forward through the clouds"
+              role="tab"
+              aria-selected={params.viewMode === 'single'}
+              className={`mode-btn ${params.viewMode === 'single' ? 'is-active' : ''}`}
+              onClick={() => setViewMode('single')}
             >
-              {params.autoFly ? 'Flying' : 'Fly'}
-            </button>
-            <button
-              type="button"
-              className={`dock-btn ${params.sunDragMode ? 'is-active' : ''}`}
-              onClick={() => setParams((p) => ({ ...p, sunDragMode: !p.sunDragMode }))}
-              title="Drag across the sky to move the sun directly (or hold Alt + Drag)"
-            >
-              {params.sunDragMode ? 'Sun Drag ✓' : 'Move Sun'}
-            </button>
-            <button
-              type="button"
-              className="dock-btn"
-              onClick={() => void handleCopyShareUrl()}
-              title="Copy shareable link for this exact seed & sky"
-            >
-              Share
+              Cloud
             </button>
           </div>
-        )}
-      </header>
-
-      {/* Top-right collapsible Liquid Glass inspector */}
-      <aside className={`hud-panel glass ${collapsed ? 'is-collapsed' : ''} ${hudVisible ? '' : 'is-hidden'}`}>
-        <div className="panel-header" onClick={() => setCollapsed((c) => !c)}>
-          <div className="panel-title">{collapsed ? 'Studio' : 'Sky Studio'}</div>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={(e) => {
-              e.stopPropagation();
-              setCollapsed((c) => !c);
-            }}
-            aria-label={collapsed ? 'Expand controls' : 'Collapse controls'}
-            title={collapsed ? 'Expand' : 'Collapse'}
-          >
-            <svg width="13" height="13" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d={collapsed ? 'M4 6l4 4 4-4' : 'M4 10l4-4 4 4'}
-                stroke="currentColor"
-                strokeWidth="1.6"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
         </div>
 
-        {!collapsed && (
-          <div className="panel-body">
-            {/* Mode selector: Skyscape (default) / Single Fluid Volume */}
-            <div className="section">
-              <div className="label-row">
-                <span className="field-label">Mode</span>
-                {!isMobile && <span className="hint-text mono">S</span>}
-              </div>
-              <div className="seg-row cols-2">
-                <button
-                  type="button"
-                  className={`seg-btn ${params.viewMode === 'skyscape' ? 'is-active' : ''}`}
-                  onClick={() => setViewMode('skyscape')}
-                >
-                  Sky Factory
-                </button>
-                <button
-                  type="button"
-                  className={`seg-btn ${params.viewMode === 'single' ? 'is-active' : ''}`}
-                  onClick={() => setViewMode('single')}
-                >
-                  Single Voxel
-                </button>
-              </div>
-            </div>
+        <div className="top-right">
+          {exportStatus && (
+            <span className="status-pill glass mono">{exportStatus}</span>
+          )}
 
+          <div className="export-anchor">
+            <button
+              type="button"
+              className={`circle-btn glass ${exportOpen ? 'is-active' : ''}`}
+              onClick={() => {
+                setExportOpen((o) => !o);
+                setPanelOpen(false);
+              }}
+              aria-label="Export sky"
+              title="Export PNG, Video, HDRI .hdr or Share"
+            >
+              <IconDownload />
+            </button>
+
+            {exportOpen && (
+              <div className="export-menu glass" role="menu">
+                <button type="button" className="menu-item" onClick={() => void handleExportPNG()}>
+                  <span>Image</span>
+                  <span className="mono muted">PNG</span>
+                </button>
+                {params.viewMode === 'skyscape' && (
+                  <>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => void handleExportVideo()}
+                    >
+                      <span>4s Sweep</span>
+                      <span className="mono muted">WebM</span>
+                    </button>
+                    <div className="menu-sep" />
+                    <button
+                      type="button"
+                      className="menu-item is-accent"
+                      onClick={() => void handleExportHDRI(2048, 1024)}
+                    >
+                      <span>360° HDRI</span>
+                      <span className="mono muted">2K .hdr</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="menu-item"
+                      onClick={() => void handleExportHDRI(4096, 2048)}
+                    >
+                      <span>360° HDRI</span>
+                      <span className="mono muted">4K .hdr</span>
+                    </button>
+                    <button type="button" className="menu-item" onClick={handleExportJSON}>
+                      <span>Recipe</span>
+                      <span className="mono muted">JSON</span>
+                    </button>
+                  </>
+                )}
+                <div className="menu-sep" />
+                <button
+                  type="button"
+                  className="menu-item"
+                  onClick={() => void handleCopyShareUrl()}
+                >
+                  <span>Copy Link</span>
+                  <IconLink />
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`circle-btn glass ${panelOpen ? 'is-active' : ''}`}
+            onClick={() => {
+              setPanelOpen((o) => !o);
+              setExportOpen(false);
+            }}
+            aria-label="Toggle controls"
+            title="Controls"
+          >
+            {panelOpen ? <IconClose /> : <IconSliders />}
+          </button>
+        </div>
+      </header>
+
+      {/* Collapsible Precision Inspector Drawer (Closed by default -> 96% pure sky!) */}
+      {panelOpen && (
+        <aside className={`inspector glass ${hudVisible ? '' : 'is-hidden'}`}>
+          <div className="inspector-body">
             {params.viewMode === 'skyscape' ? (
               <>
-                {/* Seed control */}
                 <div className="section">
                   <div className="label-row">
                     <span className="field-label">Seed</span>
-                    <button type="button" className="mini-btn" onClick={handleRandomSeed}>
-                      Randomize
+                    <button type="button" className="text-btn" onClick={handleRandomSeed}>
+                      Shuffle
                     </button>
                   </div>
                   <form
@@ -841,19 +1030,17 @@ function App() {
                       onChange={(e) => setSeedInput(e.target.value)}
                       onBlur={() => applyNewSeed(normalizeSeed(seedInput))}
                       aria-label="Sky seed"
-                      placeholder="42017 or text"
                     />
                     <button type="submit" className="seg-btn">
-                      Apply
+                      Set
                     </button>
                   </form>
                 </div>
 
-                {/* 6 Time-of-Day Presets */}
                 <div className="section">
                   <div className="label-row">
-                    <span className="field-label">Time of Day</span>
-                    <span className="hint-text mono">{formatTimeOfDay(params.timeOfDay)}</span>
+                    <span className="field-label">Light</span>
+                    <span className="mono muted-val">{formatTimeOfDay(params.timeOfDay)}</span>
                   </div>
                   <div className="seg-row cols-3">
                     {TIME_PRESET_ORDER.map((id) => (
@@ -869,17 +1056,14 @@ function App() {
                   </div>
                 </div>
 
-                {/* Weather Formation Presets */}
                 <div className="section">
                   <span className="field-label">Formation</span>
-                  <div className="preset-grid">
+                  <div className="seg-row cols-2">
                     {REGIME_ORDER.map((id) => (
                       <button
                         key={id}
                         type="button"
-                        className={`seg-btn ${
-                          !params.timelapsePlaying && params.weatherRegime === id ? 'is-active' : ''
-                        }`}
+                        className={`seg-btn ${params.weatherRegime === id ? 'is-active' : ''}`}
                         onClick={() => applyWeatherRegime(id)}
                       >
                         {WEATHER_REGIMES[id].label}
@@ -888,8 +1072,109 @@ function App() {
                   </div>
                 </div>
 
-                {/* Movable Sun + Cloud Parameters */}
                 <div className="section sliders">
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Coverage</span>
+                      <span className="mono">{Math.round(params.coverage * 100)}%</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={params.coverage}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, coverage: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Breaks</span>
+                      <span className="mono">{Math.round(params.breaks * 100)}%</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={params.breaks}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, breaks: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Shape</span>
+                      <span className="mono">{formatCloudTypeLabel(params.cloudType)}</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={params.cloudType}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, cloudType: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Density</span>
+                      <span className="mono">{params.density.toFixed(2)}</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0.6}
+                      max={4.5}
+                      step={0.05}
+                      value={params.density}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, density: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Detail</span>
+                      <span className="mono">{params.detail.toFixed(2)}</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={params.detail}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, detail: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Wind</span>
+                      <span className="mono">{params.windSpeed.toFixed(2)}×</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={2.5}
+                      step={0.05}
+                      value={params.windSpeed}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, windSpeed: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
+
                   <label className="slider-row">
                     <span className="slider-meta">
                       <span>Sun Elevation</span>
@@ -933,183 +1218,12 @@ function App() {
                       }}
                     />
                   </label>
-
-                  <label className="slider-row">
-                    <span className="slider-meta">
-                      <span>Coverage</span>
-                      <span className="mono">{Math.round(params.coverage * 100)}%</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={params.coverage}
-                      onChange={(e) =>
-                        setParams((p) => ({
-                          ...p,
-                          timelapsePlaying: false,
-                          coverage: Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-
-                  <label className="slider-row">
-                    <span className="slider-meta">
-                      <span>Breaks / Holes</span>
-                      <span className="mono">{Math.round(params.breaks * 100)}%</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={params.breaks}
-                      onChange={(e) =>
-                        setParams((p) => ({
-                          ...p,
-                          timelapsePlaying: false,
-                          breaks: Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-
-                  <label className="slider-row">
-                    <span className="slider-meta">
-                      <span>Cloud Type</span>
-                      <span className="mono">{formatCloudTypeLabel(params.cloudType)}</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={params.cloudType}
-                      onChange={(e) =>
-                        setParams((p) => ({
-                          ...p,
-                          timelapsePlaying: false,
-                          cloudType: Number(e.target.value),
-                        }))
-                      }
-                    />
-                  </label>
-
-                  <label className="slider-row">
-                    <span className="slider-meta">
-                      <span>Density</span>
-                      <span className="mono">{params.density.toFixed(2)}</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0.6}
-                      max={4.5}
-                      step={0.05}
-                      value={params.density}
-                      onChange={(e) =>
-                        setParams((p) => ({ ...p, density: Number(e.target.value) }))
-                      }
-                    />
-                  </label>
-
-                  <label className="slider-row">
-                    <span className="slider-meta">
-                      <span>Edge Crispness</span>
-                      <span className="mono">{params.detail.toFixed(2)}</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.01}
-                      value={params.detail}
-                      onChange={(e) =>
-                        setParams((p) => ({ ...p, detail: Number(e.target.value) }))
-                      }
-                    />
-                  </label>
-
-                  <label className="slider-row">
-                    <span className="slider-meta">
-                      <span>Wind Speed</span>
-                      <span className="mono">{params.windSpeed.toFixed(2)}×</span>
-                    </span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={2.5}
-                      step={0.05}
-                      value={params.windSpeed}
-                      onChange={(e) =>
-                        setParams((p) => ({ ...p, windSpeed: Number(e.target.value) }))
-                      }
-                    />
-                  </label>
                 </div>
 
-                {/* 1-Click Exports */}
-                <div className="section export-box">
-                  <div className="label-row">
-                    <span className="field-label">Export (100% Local)</span>
-                    {exportStatus && <span className="hint-text mono accent">{exportStatus}</span>}
-                  </div>
-                  <div className="preset-grid">
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      disabled={Boolean(exportStatus)}
-                      onClick={() => void handleExportPNG()}
-                    >
-                      PNG Image
-                    </button>
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      disabled={Boolean(exportStatus)}
-                      onClick={() => void handleExportVideo()}
-                    >
-                      4s Video
-                    </button>
-                    <button
-                      type="button"
-                      className="seg-btn is-primary"
-                      disabled={Boolean(exportStatus)}
-                      onClick={() => void handleExportHDRI(2048, 1024)}
-                      title="360° Linear Radiance HDRI (.hdr) for Unity, Unreal, Blender & Three.js"
-                    >
-                      HDRI .hdr 2K
-                    </button>
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      disabled={Boolean(exportStatus)}
-                      onClick={() => void handleExportHDRI(4096, 2048)}
-                      title="High-resolution 4096×2048 360° Linear Radiance HDRI"
-                    >
-                      HDRI .hdr 4K
-                    </button>
-                  </div>
-                  <div className="seg-row cols-2" style={{ marginTop: 2 }}>
-                    <button type="button" className="seg-btn" onClick={handleExportJSON}>
-                      Recipe .json
-                    </button>
-                    <button
-                      type="button"
-                      className="seg-btn"
-                      onClick={() => void handleCopyShareUrl()}
-                    >
-                      Copy Seed URL
-                    </button>
-                  </div>
-                </div>
-
-                {/* Altitude & Camera */}
                 <div className="section">
                   <div className="label-row">
-                    <span className="field-label">Flight & View</span>
-                    <span className="hint-text mono">{formatAltitude(stats.altitudeKm)}</span>
+                    <span className="field-label">Altitude</span>
+                    <span className="mono muted-val">{formatAltitude(stats.altitudeKm)}</span>
                   </div>
                   <div className="seg-row cols-3">
                     {ALTITUDE_ORDER.map((id) => (
@@ -1137,7 +1251,7 @@ function App() {
                         className={`seg-btn ${params.cameraMode === 'fly' ? 'is-active' : ''}`}
                         onClick={() => setCameraMode('fly')}
                       >
-                        Free Fly (WASD)
+                        Free Fly
                       </button>
                     </div>
                   )}
@@ -1145,33 +1259,9 @@ function App() {
               </>
             ) : (
               <>
-                {/* Single Voxel Mode (lazy-loaded on demand) */}
-                <div className="section">
-                  <span className="field-label">Fluid-Simulated Volume</span>
-                  <select
-                    className="glass-select"
-                    value={activeVolumeId}
-                    onChange={(e) => {
-                      setActiveVolumeId(e.target.value);
-                      e.currentTarget.blur();
-                    }}
-                    disabled={volumes.length === 0}
-                  >
-                    {volumes.length === 0 ? (
-                      <option value="">Loading volumes…</option>
-                    ) : (
-                      volumes.map((v) => (
-                        <option key={v.id} value={v.id}>
-                          {v.name}
-                        </option>
-                      ))
-                    )}
-                  </select>
-                </div>
-
                 <div className="section">
                   <span className="field-label">Atmosphere</span>
-                  <div className="preset-grid">
+                  <div className="seg-row cols-2">
                     {PRESET_ORDER.map((id) => (
                       <button
                         key={id}
@@ -1234,15 +1324,30 @@ function App() {
                       }
                     />
                   </label>
+                  <label className="slider-row">
+                    <span className="slider-meta">
+                      <span>Erosion</span>
+                      <span className="mono">{params.detail.toFixed(2)}</span>
+                    </span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.01}
+                      value={params.detail}
+                      onChange={(e) =>
+                        setParams((p) => ({ ...p, detail: Number(e.target.value) }))
+                      }
+                    />
+                  </label>
                 </div>
               </>
             )}
 
-            {/* Quality + Resolution Scale */}
             <div className="section">
               <div className="label-row">
                 <span className="field-label">Quality</span>
-                <div className="scale-toggle" role="group" aria-label="Render scale">
+                <div className="scale-toggle">
                   {([0.75, 1.0] as ResolutionScale[]).map((sc) => (
                     <button
                       key={sc}
@@ -1269,22 +1374,45 @@ function App() {
               </div>
             </div>
           </div>
-        )}
-      </aside>
+        </aside>
+      )}
 
-      {/* Signature 3-second Dawn -> Dusk Interactive Scrubber Dock (bottom-center) */}
-      {params.viewMode === 'skyscape' && (
+      {/* Unified Cinematic Bottom Floating Dock */}
+      {params.viewMode === 'skyscape' ? (
         <section
-          className={`signature-dock glass ${hudVisible ? '' : 'is-hidden'}`}
-          aria-label="Dawn to Dusk scrubber"
+          className={`bottom-dock glass ${hudVisible ? '' : 'is-hidden'}`}
+          aria-label="Sky controls"
         >
           <button
             type="button"
-            className={`sweep-btn ${sweeping ? 'is-active' : ''}`}
-            onClick={() => (sweeping ? stopSweep() : playSignatureSweep(3000, 6.1, 19.35))}
-            title="Play 3-second Dawn to Dusk sweep"
+            className="dock-icon-btn"
+            onClick={handleRandomSeed}
+            title="New random sky (R)"
+            aria-label="New random sky"
           >
-            {sweeping ? 'Stop' : '▶ Dawn→Dusk'}
+            <IconShuffle />
+          </button>
+
+          <button
+            type="button"
+            className={`dock-icon-btn ${params.autoFly ? 'is-active' : ''}`}
+            onClick={() => setParams((p) => ({ ...p, autoFly: !p.autoFly }))}
+            title="Fly through clouds"
+            aria-label="Fly through clouds"
+          >
+            <IconFly />
+          </button>
+
+          <div className="dock-divider" />
+
+          <button
+            type="button"
+            className={`dock-icon-btn ${sweeping ? 'is-active' : ''}`}
+            onClick={() => (sweeping ? stopSweep() : playSignatureSweep(3000, 6.1, 19.35))}
+            title="Sweep Dawn to Dusk"
+            aria-label="Sweep Dawn to Dusk"
+          >
+            {sweeping ? <IconStop /> : <IconPlay />}
           </button>
 
           <div className="scrubber-wrap">
@@ -1296,61 +1424,116 @@ function App() {
               step={0.04}
               value={params.timeOfDay}
               onChange={(e) => handleScrubTime(Number(e.target.value))}
-              aria-label="Scrub time of day from Dawn to Blue Hour"
+              aria-label="Time of day"
             />
-            <div className="scrubber-ticks" aria-hidden="true">
-              <span>Dawn</span>
-              <span>Noon</span>
-              <span>Golden</span>
-              <span>Dusk</span>
-            </div>
           </div>
 
-          <span className="mono time-readout">
+          <span className="mono dock-readout">
             {params.manualSun
               ? `${Math.round(params.sunElevation)}°`
               : formatTimeOfDay(params.timeOfDay)}
           </span>
+
+          {!isMobile && (
+            <>
+              <div className="dock-divider" />
+              <div className="alt-strip">
+                {ALTITUDE_ORDER.map((id) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`alt-btn ${activeAltitude === id ? 'is-active' : ''}`}
+                    onClick={() => jumpAltitude(id)}
+                  >
+                    {ALTITUDE_VIEW_PRESETS[id].label}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+        </section>
+      ) : (
+        <section
+          className={`bottom-dock specimen-dock glass ${hudVisible ? '' : 'is-hidden'}`}
+          aria-label="Cloud specimen gallery"
+        >
+          <div className="specimen-strip">
+            {SPECIMEN_ARCHETYPES.map((group) => {
+              const isActive = activeArchetype.key === group.key;
+              return (
+                <button
+                  key={group.key}
+                  type="button"
+                  className={`specimen-btn ${isActive ? 'is-active' : ''}`}
+                  onClick={() => selectSpecimenArchetype(group)}
+                  title={isActive ? 'Click again to cycle variant' : group.label}
+                >
+                  {group.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeArchetypeVariants.length > 1 && (
+            <>
+              <div className="dock-divider" />
+              <div className="variant-dots" role="group" aria-label="Specimen variant">
+                {activeArchetypeVariants.map((v, idx) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className={`variant-dot mono ${v.id === activeVolumeId ? 'is-active' : ''}`}
+                    onClick={() => setActiveVolumeId(v.id)}
+                    title={v.name}
+                  >
+                    {idx + 1}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          <div className="dock-divider" />
+
+          <button
+            type="button"
+            className={`dock-icon-btn ${params.turntable ? 'is-active' : ''}`}
+            onClick={() =>
+              setParams((p) => ({
+                ...p,
+                cameraMode: p.turntable ? p.cameraMode : 'orbit',
+                turntable: !p.turntable,
+              }))
+            }
+            title="Orbit turntable (T)"
+            aria-label="Toggle orbit turntable"
+          >
+            <IconSpin />
+          </button>
         </section>
       )}
 
-      {/* Bottom-left discreet telemetry (compact single-line on mobile, no desktop keycaps on touch!) */}
-      <footer className={`hud-telemetry glass ${hudVisible ? '' : 'is-hidden'}`}>
+      {/* Whisper-quiet bottom-left telemetry (no chrome box clutter!) */}
+      <footer className={`whisper-telemetry mono ${hudVisible ? '' : 'is-hidden'}`}>
         {stats.error ? (
           <span className="telemetry-error">{stats.error}</span>
         ) : (
           <>
-            <span className="mono">
+            <span>
               {params.viewMode === 'skyscape'
-                ? formatAltitude(stats.altitudeKm)
-                : formatResolution(stats.resolution)}
+                ? `#${params.seed} · ${formatAltitude(stats.altitudeKm)}`
+                : activeVolume
+                  ? `${activeVolume.name} · ${formatResolution(stats.resolution)}`
+                  : 'Loading…'}
             </span>
             <span className="sep">·</span>
-            <span className="mono">
+            <span>
               {stats.loading
-                ? 'Loading…'
+                ? 'Loading'
                 : stats.gpuMs !== null
-                  ? `${stats.fps} FPS · ${stats.gpuMs.toFixed(1)}ms`
-                  : `${stats.fps} FPS`}
+                  ? `${stats.fps} fps · ${stats.gpuMs.toFixed(1)} ms`
+                  : `${stats.fps} fps`}
             </span>
-            {!isMobile && (
-              <>
-                <span className="sep">·</span>
-                <span className="hint-key">
-                  <kbd className="mono">R</kbd> Seed
-                </span>
-                <span className="sep">·</span>
-                <span className="hint-key">
-                  <kbd className="mono">H</kbd> HUD
-                </span>
-                {params.timelapsePlaying && (
-                  <>
-                    <span className="sep">·</span>
-                    <span className="mono">{timelapseInfo.phaseLabel}</span>
-                  </>
-                )}
-              </>
-            )}
           </>
         )}
       </footer>

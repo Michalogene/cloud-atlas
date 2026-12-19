@@ -227,14 +227,21 @@ export function encodeRecipeToSearchParams(recipe: SkyRecipe): URLSearchParams {
   return sp;
 }
 
-/** Parse URL search/hash params back into a validated SkyRecipe (plus whether any param was provided) */
+/** Parse URL search/hash params back into a validated SkyRecipe + optional Single specimen deep-link */
 export function decodeRecipeFromSearch(search: string): {
   recipe: SkyRecipe;
   hasUrlParams: boolean;
+  initialMode: 'skyscape' | 'single';
+  initialVolumeId: string | null;
 } {
   const raw = search.startsWith('?') || search.startsWith('#') ? search.slice(1) : search;
   const sp = new URLSearchParams(raw);
-  const keys = ['seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch'];
+  const modeParam = sp.get('mode');
+  const initialMode: 'skyscape' | 'single' =
+    modeParam === 'cloud' || modeParam === 'single' || sp.has('vol') ? 'single' : 'skyscape';
+  const initialVolumeId = sp.get('vol');
+
+  const keys = ['mode', 'vol', 'seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch'];
   const hasUrlParams = keys.some((k) => sp.has(k));
 
   const recipe: SkyRecipe = { ...DEFAULT_SKY_RECIPE };
@@ -242,7 +249,7 @@ export function decodeRecipeFromSearch(search: string): {
     const solar = computeSolarAngles(recipe.timeOfDay);
     recipe.sunElevation = solar.sunElevation;
     recipe.sunAzimuth = solar.sunAzimuth;
-    return { recipe, hasUrlParams: false };
+    return { recipe, hasUrlParams: false, initialMode, initialVolumeId };
   }
 
   if (sp.has('seed')) recipe.seed = normalizeSeed(sp.get('seed'));
@@ -302,7 +309,7 @@ export function decodeRecipeFromSearch(search: string): {
   const pitch = num('pitch');
   if (pitch !== null) recipe.pitchDeg = clamp(pitch, -80, 80);
 
-  return { recipe, hasUrlParams: true };
+  return { recipe, hasUrlParams: true, initialMode, initialVolumeId };
 }
 
 /**
