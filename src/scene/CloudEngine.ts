@@ -599,7 +599,7 @@ export class CloudEngine {
     this.compositeScene.add(this.compositeMesh);
 
     if (initialParams.viewMode === 'skyscape') {
-      this.camera.near = 0.002;
+      this.camera.near = 0.001;
       this.camera.far = 600.0;
       this.camera.fov = this.skyscapeFov;
       this.camera.updateProjectionMatrix();
@@ -788,7 +788,7 @@ export class CloudEngine {
     const yaw = this.params.cameraMode === 'fly' ? this.flyYaw : this.skyLookYaw;
     const pitch = this.params.cameraMode === 'fly' ? this.flyPitch : this.skyLookPitch;
     return {
-      altitudeKm: Number(pos.y.toFixed(2)),
+      altitudeKm: Number(pos.y.toFixed(pos.y < 0.05 ? 3 : 2)),
       yawDeg: Number(((yaw / DEG2RAD) % 360).toFixed(1)),
       pitchDeg: Number((pitch / DEG2RAD).toFixed(1)),
       fov: Math.round(this.camera.fov),
@@ -798,7 +798,7 @@ export class CloudEngine {
   /** Apply a full SkyRecipe (camera pose + seed + atmosphere) cleanly in one call */
   public applySkyRecipe(recipe: SkyRecipe): void {
     this.setCameraPose(
-      [0, clamp(recipe.altitudeKm, 0.08, 12.0), 0],
+      [0, clamp(recipe.altitudeKm, 0.002, 12.0), 0],
       recipe.yawDeg * DEG2RAD,
       recipe.pitchDeg * DEG2RAD,
       clamp(recipe.fov, 24, 74)
@@ -930,7 +930,7 @@ export class CloudEngine {
     if (prevViewMode !== next.viewMode) {
       this.historyValid = false;
       if (next.viewMode === 'skyscape') {
-        this.camera.near = 0.002;
+        this.camera.near = 0.001;
         this.camera.far = 600.0;
         this.camera.fov = this.skyscapeFov;
         this.camera.updateProjectionMatrix();
@@ -1304,7 +1304,7 @@ export class CloudEngine {
         if (this.params.autoFly) {
           this.camera.getWorldDirection(this.tmpForward);
           this.skyCamPosGoal.addScaledVector(this.tmpForward, 0.72 * dt);
-          this.skyCamPosGoal.y = THREE.MathUtils.clamp(this.skyCamPosGoal.y, 0.25, 11.5);
+          this.skyCamPosGoal.y = THREE.MathUtils.clamp(this.skyCamPosGoal.y, 0.002, 11.5);
         }
         this.skyCamPos.lerp(this.skyCamPosGoal, damp);
         this.skyLookYaw += (this.skyLookYawGoal - this.skyLookYaw) * damp;
@@ -1356,7 +1356,7 @@ export class CloudEngine {
       this.flyVel.lerp(this.tmpMove, velDamp);
       this.flyPos.addScaledVector(this.flyVel, dt);
       if (isSky) {
-        this.flyPos.y = THREE.MathUtils.clamp(this.flyPos.y, 0.06, 18.0);
+        this.flyPos.y = THREE.MathUtils.clamp(this.flyPos.y, 0.002, 18.0);
         this.skyCamPos.copy(this.flyPos);
         this.skyCamPosGoal.copy(this.flyPos);
       }
@@ -1694,7 +1694,7 @@ export class CloudEngine {
         if (this.params.viewMode === 'skyscape') {
           this.skyCamPosGoal.y = THREE.MathUtils.clamp(
             this.skyCamPosGoal.y + delta * 0.012,
-            0.12,
+            0.002,
             10.0
           );
         } else {
@@ -1734,7 +1734,7 @@ export class CloudEngine {
           // Right-drag or Shift+drag in Skyscape Orbit climbs/descends altitude smoothly!
           this.skyCamPosGoal.y = THREE.MathUtils.clamp(
             this.skyCamPosGoal.y - dy * 0.014,
-            0.08,
+            0.002,
             14.0
           );
           this.camera.getWorldDirection(this.tmpForward);
@@ -1795,7 +1795,7 @@ export class CloudEngine {
           // Shift+scroll adjusts altitude directly in Orbit mode
           this.skyCamPosGoal.y = THREE.MathUtils.clamp(
             this.skyCamPosGoal.y - e.deltaY * 0.0025,
-            0.08,
+            0.002,
             14.0
           );
         } else {
@@ -1816,7 +1816,7 @@ export class CloudEngine {
       const step = this.params.viewMode === 'skyscape' ? 0.0018 : 0.0015;
       this.flyPos.addScaledVector(this.tmpForward, -e.deltaY * step);
       if (this.params.viewMode === 'skyscape') {
-        this.flyPos.y = THREE.MathUtils.clamp(this.flyPos.y, 0.06, 18.0);
+        this.flyPos.y = THREE.MathUtils.clamp(this.flyPos.y, 0.002, 18.0);
       }
     }
   };

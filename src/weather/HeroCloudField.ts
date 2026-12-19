@@ -458,9 +458,9 @@ export class HeroCloudField {
       0.82
     );
 
-    // Close-in foreground fair-weather cumulus puff (gives dramatic overhead 3D parallax!)
-    const nearAngle = -Math.PI * 0.5 - primarySide * (0.36 + rng() * 0.28);
-    const nearDist = 4.8 + rng() * 2.2;
+    // Close-in foreground fair-weather cumulus puff (gives dramatic overhead 3D parallax & Ground canopy!)
+    const nearAngle = -Math.PI * 0.5 - primarySide * (0.34 + rng() * 0.26);
+    const nearDist = 4.2 + rng() * 2.0;
     tryAdd(
       'humilis',
       Math.cos(nearAngle) * nearDist,
@@ -468,7 +468,20 @@ export class HeroCloudField {
       1.35 + rng() * 0.42,
       0.14,
       0.95,
-      0.80
+      0.78
+    );
+
+    // Gentle high-canopy puff slightly closer on the opposite side (visible overhead when standing on Ground!)
+    const canopyAngle = -Math.PI * 0.5 + primarySide * (0.48 + rng() * 0.25);
+    const canopyDist = 3.2 + rng() * 1.6;
+    tryAdd(
+      'humilis',
+      Math.cos(canopyAngle) * canopyDist,
+      Math.sin(canopyAngle) * canopyDist,
+      1.15 + rng() * 0.35,
+      0.18,
+      0.92,
+      0.76
     );
 
     // Mid-far bridge cumulus cluster (15-21 km forward) seamlessly connecting Hero foreground to procedural horizon!
@@ -667,9 +680,10 @@ export class HeroCloudField {
       this.mesh.scale.set(inst.boxHalf.x * 2.0, inst.boxHalf.y * 2.0, inst.boxHalf.z * 2.0);
       this.mesh.updateMatrixWorld(true);
 
-      // Distance-adaptive primary steps: razor-sharp close-up, lightweight in midground
-      const distLod = 1.0 - smoothstep(8.0, 25.0, dist);
-      const steps = Math.max(24, Math.round(opts.maxPrimarySteps * (0.48 + 0.52 * distLod)));
+      // Distance-adaptive primary steps: razor-sharp close-up, extra budget for massive Storm Anvils
+      const distLod = 1.0 - smoothstep(8.0, 26.0, dist);
+      const minSteps = inst.specKind === 'anvil' ? 46 : 32;
+      const steps = Math.max(minSteps, Math.round(opts.maxPrimarySteps * (0.56 + 0.44 * distLod)));
 
       u.uVolume.value = vol.texture;
       u.uBoxHalf.value.copy(inst.boxHalf);

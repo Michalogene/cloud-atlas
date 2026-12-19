@@ -4,7 +4,7 @@
  */
 
 export type WeatherRegime = 'fair' | 'broken' | 'overcast' | 'storm';
-export type AltitudePresetId = 'below' | 'inside' | 'above';
+export type AltitudePresetId = 'ground' | 'below' | 'inside' | 'above';
 export type TimePresetId = 'dawn' | 'morning' | 'midday' | 'golden' | 'dusk' | 'bluehour';
 
 export interface SkyRecipe {
@@ -20,7 +20,7 @@ export interface SkyRecipe {
   density: number;         // 0.6..4.5
   detail: number;          // 0..1
   windSpeed: number;       // 0..2.5
-  altitudeKm: number;      // 0.08..12.0
+  altitudeKm: number;      // 0.002..12.0 (0.002 = 2m player eye height on ground)
   yawDeg: number;          // -180..180
   pitchDeg: number;        // -80..80
   fov: number;             // 28..74
@@ -217,7 +217,7 @@ export function encodeRecipeToSearchParams(recipe: SkyRecipe): URLSearchParams {
   sp.set('dens', recipe.density.toFixed(2));
   sp.set('det', recipe.detail.toFixed(2));
   sp.set('wind', recipe.windSpeed.toFixed(2));
-  sp.set('alt', recipe.altitudeKm.toFixed(2));
+  sp.set('alt', recipe.altitudeKm < 0.05 ? recipe.altitudeKm.toFixed(3) : recipe.altitudeKm.toFixed(2));
   if (Math.abs(recipe.yawDeg - DEFAULT_SKY_RECIPE.yawDeg) > 1) {
     sp.set('yaw', Math.round(recipe.yawDeg).toString());
   }
@@ -303,7 +303,7 @@ export function decodeRecipeFromSearch(search: string): {
   const wind = num('wind');
   if (wind !== null) recipe.windSpeed = clamp(wind, 0, 2.5);
   const alt = num('alt');
-  if (alt !== null) recipe.altitudeKm = clamp(alt, 0.08, 12.0);
+  if (alt !== null) recipe.altitudeKm = clamp(alt, 0.002, 12.0);
   const yaw = num('yaw');
   if (yaw !== null) recipe.yawDeg = clamp(yaw, -180, 180);
   const pitch = num('pitch');
@@ -410,7 +410,11 @@ export function parseSemanticSkyPrompt(
   } else if (/\b(inside|through|dans les nuages|flythrough|canyon)\b/.test(p)) {
     out.altitudeKm = 2.65;
     out.pitchDeg = 2;
-  } else if (/\b(ground|below|looking up|sol|depuis le sol)\b/.test(p)) {
+  } else if (/\b(ground|sol|depuis le sol|player|walking|fps)\b/.test(p)) {
+    out.altitudeKm = 0.002;
+    out.pitchDeg = 15;
+    out.fov = 66;
+  } else if (/\b(below|looking up)\b/.test(p)) {
     out.altitudeKm = 0.35;
     out.pitchDeg = 16;
   }
@@ -446,7 +450,7 @@ export function parseSemanticSkyPrompt(
     if (base.density !== undefined) out.density = clamp(base.density, 0.4, 5.0);
     if (base.detail !== undefined) out.detail = clamp(base.detail, 0, 1);
     if (base.windSpeed !== undefined) out.windSpeed = clamp(base.windSpeed, 0, 2.5);
-    if (base.altitudeKm !== undefined) out.altitudeKm = clamp(base.altitudeKm, 0.08, 12.0);
+    if (base.altitudeKm !== undefined) out.altitudeKm = clamp(base.altitudeKm, 0.002, 12.0);
     if (base.timeOfDay !== undefined) {
       out.timeOfDay = clamp(base.timeOfDay, 5.0, 21.0);
       if (base.sunElevation === undefined && base.sunAzimuth === undefined) {

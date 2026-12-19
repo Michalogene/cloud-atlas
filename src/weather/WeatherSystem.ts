@@ -7,7 +7,7 @@
  */
 
 export type WeatherRegime = 'fair' | 'broken' | 'overcast' | 'storm';
-export type AltitudePresetId = 'below' | 'inside' | 'above';
+export type AltitudePresetId = 'ground' | 'below' | 'inside' | 'above';
 
 export const SKY_PLANET_RADIUS_KM = 6371.0;
 export const SKY_CLOUD_BASE_KM = 1.6;
@@ -139,6 +139,14 @@ export interface AltitudeViewPreset {
 }
 
 export const ALTITUDE_VIEW_PRESETS: Record<AltitudePresetId, AltitudeViewPreset> = {
+  ground: {
+    id: 'ground',
+    label: 'Ground',
+    altitudeKm: 0.002,
+    pitchRad: 0.295,
+    yawRad: 0.06,
+    fov: 66,
+  },
   below: {
     id: 'below',
     label: 'Below',

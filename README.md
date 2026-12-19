@@ -12,7 +12,7 @@ Generate infinite skies by seed, grab and drag the sun directly in 3D, inspect f
 ## Highlights
 
 - **Direct tactile sky**: Grab the sun directly on screen (mouse or touch) and drag it behind cloud edges to shift the entire sky from midday to golden hour, dusk, and blue hour.
-- **Hybrid Fluid-Hero Sky (`Sky`)**: Real A100 Navier-Stokes 3D fluid cloud volumes streamed asynchronously into the foreground and midground (36 seeded cloud cathedrals + Storm Supercell Anvil with infinite 54 km wrap-around), blended seamlessly via hardware premultiplied-alpha radiative transfer into a 285 km procedural horizon and sculpted overcast ceiling. Includes 6 time-of-day presets, 4 weather formations, continuous Dawn → Dusk sweep, and hands-free cloud flight (`Below`, `Inside`, `Above`).
+- **Hybrid Fluid-Hero Sky (`Sky`)**: Real A100 Navier-Stokes 3D fluid cloud volumes streamed asynchronously into the foreground and midground (36 seeded cloud cathedrals + Storm Supercell Anvil with infinite 54 km wrap-around), blended seamlessly via hardware premultiplied-alpha radiative transfer into a 285 km procedural horizon and sculpted overcast ceiling. Includes 6 time-of-day presets, 4 weather formations, continuous Dawn → Dusk sweep, and 4 viewpoints (`Ground` at 2 m player eye height with atmospheric horizon terrain, `Below`, `Inside`, `Above`).
 - **Fluid-simulated cloud gallery (`Cloud`)**: 14 pre-simulated 3D Navier-Stokes cloud volumes across 6 archetypes (*Cumulus*, *Fair Puff*, *Stratocumulus*, *Supercell Anvil*, *Kelvin-Helmholtz*, *Lenticular*), lazy-loaded only when opened.
 - **1-click local exports**:
   - **360° Linear Radiance `.hdr`** (`2048×1024` or `4096×2048`, 32-bit RLE RGBE)

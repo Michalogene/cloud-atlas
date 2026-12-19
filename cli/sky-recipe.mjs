@@ -207,7 +207,11 @@ export function parseSemanticSkyPrompt(prompt = '', base = {}) {
   } else if (/\b(inside|through|dans les nuages|flythrough|canyon)\b/.test(p)) {
     out.altitudeKm = 2.65;
     out.pitchDeg = 2;
-  } else if (/\b(ground|below|looking up|sol|depuis le sol)\b/.test(p)) {
+  } else if (/\b(ground|sol|depuis le sol|player|walking|fps)\b/.test(p)) {
+    out.altitudeKm = 0.002;
+    out.pitchDeg = 15;
+    out.fov = 66;
+  } else if (/\b(below|looking up)\b/.test(p)) {
     out.altitudeKm = 0.35;
     out.pitchDeg = 16;
   }

@@ -43,7 +43,7 @@ import './styles.css';
 
 const PRESET_ORDER: WeatherPresetId[] = ['midday', 'golden', 'overcast', 'storm'];
 const REGIME_ORDER: WeatherRegime[] = ['fair', 'broken', 'overcast', 'storm'];
-const ALTITUDE_ORDER: AltitudePresetId[] = ['below', 'inside', 'above'];
+const ALTITUDE_ORDER: AltitudePresetId[] = ['ground', 'below', 'inside', 'above'];
 const QUALITY_OPTIONS: { id: QualityPreset; label: string }[] = [
   { id: 'fast', label: 'Fast' },
   { id: 'high', label: 'High' },
@@ -248,7 +248,13 @@ function App() {
   const [activeVolumeId, setActiveVolumeId] = useState<string>(boot.initialVolumeId ?? '');
   const [params, setParams] = useState<RenderParams>(boot.params);
   const [seedInput, setSeedInput] = useState<string>(String(boot.params.seed));
-  const [activeAltitude, setActiveAltitude] = useState<AltitudePresetId>('below');
+  const [activeAltitude, setActiveAltitude] = useState<AltitudePresetId>(() => {
+    const a = boot.initialRecipe.altitudeKm;
+    if (a <= 0.04) return 'ground';
+    if (a < 1.8) return 'below';
+    if (a < 4.2) return 'inside';
+    return 'above';
+  });
   const [panelOpen, setPanelOpen] = useState<boolean>(false);
   const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
@@ -430,6 +436,15 @@ function App() {
           stopSweep();
           setShowSunHint(false);
           engine.applySkyRecipe(recipe);
+          setActiveAltitude(
+            recipe.altitudeKm <= 0.04
+              ? 'ground'
+              : recipe.altitudeKm < 1.8
+                ? 'below'
+                : recipe.altitudeKm < 4.2
+                  ? 'inside'
+                  : 'above'
+          );
           setSeedInput(String(recipe.seed));
           setParams((prev) => ({
             ...prev,
@@ -1227,7 +1242,7 @@ function App() {
                     <span className="field-label">Altitude</span>
                     <span className="mono muted-val">{formatAltitude(stats.altitudeKm)}</span>
                   </div>
-                  <div className="seg-row cols-3">
+                  <div className="seg-row cols-4">
                     {ALTITUDE_ORDER.map((id) => (
                       <button
                         key={id}

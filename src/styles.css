@@ -429,6 +429,10 @@ body,
   gap: 5px;
 }
 
+.seg-row.cols-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
 .seg-row.cols-3 {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -556,7 +560,7 @@ input[type='range']::-moz-range-thumb {
   gap: 8px;
   padding: 6px 10px;
   border-radius: 999px;
-  width: min(560px, calc(100vw - 24px));
+  width: min(620px, calc(100vw - 24px));
   transition: opacity 220ms ease, transform 220ms ease;
 }
 
