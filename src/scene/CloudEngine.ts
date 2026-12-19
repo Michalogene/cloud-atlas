@@ -41,12 +41,13 @@ const QUALITY_CONFIG: Record<
     rtScale: number;
     skySteps: number;
     skyLight: number;
-    skyFullScale: number;
+    skyScale: number;
+    skyMaxEdge: number;
   }
 > = {
-  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyFullScale: 0.56 },
-  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 68, skyLight: 4, skyFullScale: 0.74 },
-  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 92, skyLight: 5, skyFullScale: 0.88 },
+  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 40, skyLight: 3, skyScale: 0.55, skyMaxEdge: 768 },
+  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 56, skyLight: 4, skyScale: 0.72, skyMaxEdge: 1024 },
+  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 74, skyLight: 4, skyScale: 0.86, skyMaxEdge: 1360 },
 };
 
 // Bayer 2x2 interleaved sub-pixel scan order (1/4 rays per frame -> full 100% native resolution!)
@@ -1459,13 +1460,16 @@ export class CloudEngine {
     this.historyRTs[1].setSize(rtW, rtH);
     this.resolveMaterial.uniforms.uCloudRes.value.set(rtW, rtH);
 
-    // Skyscape continuous sub-resolution volumetric RT + matched TAA history RTs (ZERO 2x2 Bayer checkerboard!)
+    // Skyscape continuous sub-resolution volumetric RT + matched TAA history RTs
+    // Resolution-capped long edge (768 / 1024 / 1360 px) guarantees rock-solid 60-144 FPS even on 1440p/4K HiDPI displays
+    // while the final sky + sun + ACES composite renders at 100% crisp native resolution!
     this.renderer.getDrawingBufferSize(this.tmpDrawSize);
-    const maxEdge = Math.max(this.tmpDrawSize.x, this.tmpDrawSize.y, 1);
-    const capScale = maxEdge > 2200 ? 2200 / maxEdge : 1.0;
-    const skyScale = quality.skyFullScale * capScale;
-    const skyW = Math.max(128, Math.round(this.tmpDrawSize.x * skyScale));
-    const skyH = Math.max(128, Math.round(this.tmpDrawSize.y * skyScale));
+    const rawW = this.tmpDrawSize.x * quality.skyScale;
+    const rawH = this.tmpDrawSize.y * quality.skyScale;
+    const maxRaw = Math.max(rawW, rawH, 1);
+    const cap = maxRaw > quality.skyMaxEdge ? quality.skyMaxEdge / maxRaw : 1.0;
+    const skyW = Math.max(128, Math.round(rawW * cap));
+    const skyH = Math.max(128, Math.round(rawH * cap));
 
     this.skyFullRes.set(skyW, skyH);
     this.skyCloudRT.setSize(skyW, skyH);

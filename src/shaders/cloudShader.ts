@@ -270,15 +270,20 @@ vec3 computeSkyHDR(vec3 rd) {
       pow(downT, 0.74)
     );
 
-    // Clean atmospheric Earth curvature haze visible below clouds & down through holes from aircraft altitude
-    vec3 hazeHorizon = mix(horizon * 0.90, uSkyZenith * 0.30 + horizon * 0.52, 0.45);
+    // Clean altitude-aware atmospheric Earth curvature haze:
+    // When cruising above the cloud layer (>3 km), keep the band right below horizonRef silky & luminous
+    // so the distant sea-of-clouds merges seamlessly into the horizon without a dark blue moat!
+    float highAlt = smoothstep(3.0, 6.0, camAlt);
+    float skyDownT = clamp(belowDepth * mix(3.4, 2.1, highAlt), 0.0, 1.0);
+    vec3 hazeHorizon = mix(horizon * 0.94, horizon * 1.04, highAlt);
     vec3 deepEarth = mix(
-      vec3(0.055, 0.085, 0.125),
-      vec3(0.095, 0.072, 0.068),
+      vec3(0.065, 0.100, 0.155),
+      vec3(0.11, 0.075, 0.088),
       sunsetFactor * 0.65
-    ) * (1.0 - twilightFactor * 0.78) * mix(1.0, 0.76, uOvercast);
-    vec3 skyscapeLower = mix(hazeHorizon, deepEarth, smoothstep(0.0, 0.85, pow(downT, 0.58)));
-    skyscapeLower += sunTint * pow(max(cosSun, 0.0), 6.0) * exp(-belowDepth * 9.0) * 0.20 * sunVis;
+    ) * (1.0 - twilightFactor * 0.78) * mix(1.0, 0.80, uOvercast);
+    float lowerCurve = mix(0.62, 1.05, highAlt);
+    vec3 skyscapeLower = mix(hazeHorizon, deepEarth, smoothstep(0.0, 0.92, pow(skyDownT, lowerCurve)));
+    skyscapeLower += sunTint * pow(max(cosSun, 0.0), 5.5) * exp(-belowDepth * 7.5) * 0.22 * sunVis;
 
     vec3 lowerHaze = mix(singleLower, skyscapeLower, uSkyscapeMode);
     if (uSkyscapeMode < 0.5) {

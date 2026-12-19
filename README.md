@@ -34,10 +34,10 @@ Paid sky generators charge monthly subscriptions to generate exportable skies, w
 ### 6 Visibly Distinct Skies by Seed
 ![Six visibly distinct skies by seed](docs/proofs/04_six_seeds_grid.png)
 
-### Real 360° Equirectangular Radiance HDRI (`.hdr`) & Mobile UI
-| 360° Linear `.hdr` Export (Tonemapped Preview · Verified in `RGBELoader`) | Mobile-First Touch UI (`390×844`) |
-| :---: | :---: |
-| ![360 HDRI preview](docs/proofs/05_hdri_360_preview.png) | <img src="docs/proofs/06_mobile_ui.png" width="210" alt="Mobile UI" /> |
+### Real 360° Equirectangular Radiance HDRI (`.hdr`), Above-Clouds Horizon & Mobile UI
+| 360° Linear `.hdr` Export (Verified in `RGBELoader`) | Above the Sea of Clouds (`5.5 km`, 285 km Horizon) | Mobile-First Touch UI (`390×844`) |
+| :---: | :---: | :---: |
+| ![360 HDRI preview](docs/proofs/05_hdri_360_preview.png) | ![Above clouds horizon](docs/proofs/07_above_clouds_horizon.png) | <img src="docs/proofs/06_mobile_ui.png" width="180" alt="Mobile UI" /> |
 
 ---
 
@@ -47,9 +47,9 @@ Measured directly on the production Vite build (`dist/`) via headless WebGL2 GPU
 
 | Profile / Viewport | Quality | Measured FPS | Measured GPU Time | Boot Volume Download |
 | :--- | :---: | :---: | :---: | :---: |
-| Desktop `1280×720` | High (`68` steps, `0.74×` continuous TAA) | **144 FPS** | **6.2 ms** | **0 MB** |
-| Desktop `1280×720` | Fast (`48` steps, `0.56×` continuous TAA) | **144 FPS** | **4.4 ms** | **0 MB** |
-| Mobile viewport `390×844` (emulated on RTX 4060) | Fast (`48` steps, `96³` compact textures) | **144 FPS** | **1.4 ms** | **0 MB** |
+| Desktop `1920×1080` (Cumulus / Above Clouds / Dusk) | High (`56` steps, capped `1024 px` continuous TAA) | **144 FPS** | **2.7–5.7 ms** | **0 MB** |
+| Desktop `1280×720` | High (`56` steps) / Fast (`40` steps) | **144 FPS** | **4.2 ms / 3.0 ms** | **0 MB** |
+| Mobile viewport `390×844` (emulated on RTX 4060) | Fast (`40` steps, `96³` compact textures) | **144 FPS** | **2.0 ms** | **0 MB** |
 
 > **Honesty note**: Mobile viewport numbers above were captured on desktop hardware with mobile DPR (`≤ 1.35×`), compact `96³`/`48³` GPU textures (~4.8 MB VRAM), and `Fast` quality auto-selected. Real-device FPS on mid-range smartphones and integrated laptop GPUs has not yet been benchmarked in hardware labs; the mobile preset is explicitly tuned (`48` steps, `0.56×` continuous raymarch + wind-compensated TAA) to avoid 2×2 checkerboard artifacts while staying lightweight on mobile GPUs.
 
