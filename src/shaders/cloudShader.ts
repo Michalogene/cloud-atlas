@@ -61,10 +61,10 @@ void main() {
   float travelScale = aspectDist > maxTravel ? (maxTravel / max(aspectDist, 1e-4)) : 1.0;
   vec2 rayVec = delta * travelScale;
 
-  const int RAY_STEPS = 22;
+  const int RAY_STEPS = 24;
   float invSteps = 1.0 / float(RAY_STEPS);
-  // Subtle centered IGN jitter (cancelled cleanly by the 2-tap diagonal upsample in composite)
-  float jitter = 0.5 + (ign(gl_FragCoord.xy + vec2(17.0, 31.0)) - 0.5) * 0.55;
+  // Deterministic midpoint sampling + bilinear upsample eliminates any 1/4-res dither pattern completely
+  float jitter = 0.5;
 
   // March from sun outward toward vUv so opaque cloud lobes cast crisp volumetric shadow fans
   // while clear notches beside cloud rims project luminous crepuscular light shafts!
@@ -219,6 +219,15 @@ uniform float uExposure;
 uniform float uSkyscapeMode;
 uniform float uCirrusAmount;
 uniform float uStorminess;
+uniform sampler2D uWeatherTex;
+uniform vec2 uWindOffset;
+uniform vec2 uSeedWeatherOffset;
+uniform float uSeedWeatherScale;
+uniform vec2 uSeedRot;
+uniform float uCoverage;
+uniform float uBreaks;
+uniform float uLayerBase;
+uniform float uLayerThickness;
 uniform vec2 uSunScreenUv;
 uniform vec2 uGodRaysTexel;
 uniform float uSunScreenWeight;
@@ -385,6 +394,57 @@ float sampleRidgeProfile(vec2 hDir, float freq, vec2 seedShift) {
   return clamp(ridge * 0.62 + n2 * 0.38, 0.0, 1.0);
 }
 
+// Physical sun-projected cloud shadow sampled directly from uWeatherTex + uWindOffset + uSunDir.
+// Matches skyscapeCloudShader.ts weather advection & seed transform 1:1 so ground shadows glide in sync with clouds!
+float sampleWeatherCloudShadow(vec2 worldXZ) {
+  if (uCoverage <= 0.008) return 1.0;
+
+  // Project ground point upward along sun direction to cloud deck mid-base altitude (km)
+  float shadowAlt = uLayerBase + uLayerThickness * 0.26;
+  float sunYClamped = max(uSunDir.y, 0.14);
+  vec2 cloudXZ = worldXZ + uSunDir.xz * (shadowAlt / sunYClamped);
+
+  // Exact same seed transform & wind advection as skyscapeCloudShader.ts
+  mat2 sRot = mat2(uSeedRot.x, -uSeedRot.y, uSeedRot.y, uSeedRot.x);
+  vec2 wp = sRot * (cloudXZ + uWindOffset + uSeedWeatherOffset) * uSeedWeatherScale;
+
+  const float W_SCALE_A = 1.0 / 37.0;
+  const float W_SCALE_B = 1.0 / 89.0;
+  const mat2 W_ROT_A = mat2(0.9238795, -0.3826834, 0.3826834, 0.9238795);
+  const mat2 W_ROT_B = mat2(0.80, -0.60, 0.60, 0.80);
+
+  vec4 wB = texture(uWeatherTex, (W_ROT_B * (wp + vec2(17.3, -9.4))) * W_SCALE_B);
+  vec2 domainWarp = (wB.ba - 0.5) * 5.2;
+  vec4 wA = texture(uWeatherTex, (W_ROT_A * (wp + domainWarp)) * W_SCALE_A);
+
+  // Mesoscale cloud-puff modulation on the same advected sun-projected coordinates (visible across 30m..3km valley!)
+  vec4 wCell = texture(uWeatherTex, (W_ROT_A * (wp * 3.4 + domainWarp * 0.8)) * W_SCALE_A);
+
+  float covField = clamp(wA.r * 0.56 + wB.r * 0.22 + wCell.r * 0.22, 0.0, 1.0);
+  float holeField = clamp(min(wA.g, mix(1.0, wB.g * 1.15, 0.52)), 0.0, 1.0);
+
+  float c = clamp(uCoverage, 0.0, 1.0);
+  float covShaped = pow(c, 0.86);
+  float covLow = mix(0.94, 0.08, covShaped);
+  float covHigh = min(1.0, covLow + mix(0.18, 0.34, c));
+  float baseCov = smoothstep(covLow, covHigh, covField);
+  float deckMerge = smoothstep(0.58, 0.92, c) * (0.40 + 0.60 * smoothstep(0.08, 0.68, covField));
+  float overcastLock = smoothstep(0.90, 0.98, c);
+  float deckCov = mix(max(baseCov, deckMerge), 1.0, overcastLock);
+
+  float holeSeal = 1.0 - smoothstep(0.89, 0.96, c);
+  float holeActivity = smoothstep(0.22, 0.60, c) * holeSeal;
+  float holeRadius = uBreaks * mix(0.12, 0.62, holeActivity) * holeSeal;
+  float holeMask = holeRadius > 0.005
+    ? smoothstep(holeRadius - 0.05, holeRadius + 0.12, holeField + (wCell.r - 0.5) * 0.12)
+    : 1.0;
+
+  float cloudCover = clamp(deckCov * holeMask, 0.0, 1.0);
+  // Crisp sunlit clearings (1.16) vs cool deep atmospheric cloud shadows (0.24..0.40)
+  float shadowMin = mix(0.24, 0.40, uOvercast);
+  return mix(1.16, shadowMin, smoothstep(0.14, 0.76, cloudCover));
+}
+
 // Atmospheric player-level Ground landscape (activates smoothly below 130 m; 0 cost in flight!)
 // Renders two sunlit horizon mountain/hill silhouettes + 3D perspective rolling plain with real-scale relief & cloud shadows.
 vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
@@ -429,18 +489,21 @@ vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
   float nearMask = smoothstep(nearH + aa, nearH - aa, elev);
   float planeMask = smoothstep(0.0012, -0.0055, elev);
 
-  // Far alpine mountain range veiled in Rayleigh horizon mist
+  // Far alpine mountain range veiled in Rayleigh horizon mist (with live moving cloud shadow bands!)
+  float farShadow = mix(1.0, sampleWeatherCloudShadow(cameraPosition.xz + hDir * 22.0), 0.55);
   vec3 farBase = mix(vec3(0.055, 0.088, 0.148), vec3(0.105, 0.064, 0.082), sunsetFactor * 0.74);
   farBase *= (0.14 + 0.86 * sunDaylight) * mix(1.0, 0.78, uOvercast) * (1.0 - uStorminess * 0.35);
-  farBase += sunTint * max(farSlope, 0.0) * 0.055 * sunVis;
+  farBase += sunTint * max(farSlope, 0.0) * 0.065 * sunVis * farShadow;
   float farGrad = clamp((farH - elev) / max(farH, 0.005), 0.0, 1.0);
-  vec3 farCol = mix(horizonCol * 0.76, farBase, 0.28 + 0.34 * farGrad);
+  vec3 farCol = mix(horizonCol * 0.76, farBase * mix(0.72, 1.08, farShadow), 0.28 + 0.34 * farGrad);
   farCol += sunTint * pow(max(cosSun, 0.0), 5.0) * (0.20 + 0.34 * sunsetFactor) * sunVis * (1.0 - farGrad * 0.55);
 
-  // Near rolling foothills (anchors the horizon smoothly into the foreground plain)
-  vec3 nearBase = mix(vec3(0.036, 0.056, 0.044), vec3(0.060, 0.042, 0.034), sunsetFactor * 0.68);
+  // Near rolling foothills (anchors the horizon smoothly into the foreground plain with sweeping cloud shadows!)
+  float nearShadow = sampleWeatherCloudShadow(cameraPosition.xz + hDir * 7.5);
+  vec3 nearBase = mix(vec3(0.036, 0.058, 0.044), vec3(0.062, 0.044, 0.034), sunsetFactor * 0.68);
   nearBase *= (0.12 + 0.88 * sunDaylight) * mix(1.0, 0.74, uOvercast) * (1.0 - uStorminess * 0.40);
-  nearBase += sunTint * max(nearSlope, 0.0) * 0.065 * sunVis;
+  nearBase *= mix(0.52, 1.12, nearShadow);
+  nearBase += sunTint * max(nearSlope, 0.0) * 0.085 * sunVis * nearShadow;
   float nearGrad = clamp((nearH - elev) / max(nearH, 0.004), 0.0, 1.0);
   vec3 nearCol = mix(horizonCol * 0.48, nearBase, 0.46 + 0.40 * nearGrad);
   nearCol += sunTint * pow(max(cosSun, 0.0), 6.5) * (0.10 + 0.24 * sunsetFactor) * sunVis * (1.0 - nearGrad * 0.65);
@@ -479,23 +542,21 @@ vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
     albedo = mix(albedo, richMoss, smoothstep(0.55, 0.85, patchVal) * 0.52);
     albedo *= mix(0.76, 1.24, patchVal * 0.58 + tuftVal * 0.42);
 
-    // Drifting soft cloud shadows across the valley (visible 20 m -> 2 km!)
-    float shadowPatch = fbm2(gPos * 7.5 + vec2(0.8, -1.2));
-    float cloudShadow = mix(
-      1.0,
-      mix(0.46, 1.08, smoothstep(0.34, 0.68, shadowPatch)),
-      (1.0 - uOvercast * 0.82)
-    );
+    // True sun-projected & wind-advected cloud shadows from uWeatherTex (gliding in sync with overhead clouds!)
+    // Use expanded horizon perspective distance (tShadow) so sweeping 1..5 km cloud bands read vividly across the plain
+    float tShadow = clamp(camAlt / max(-elev + 0.00045, 1e-4), 0.0, 8.0);
+    vec2 shadowGroundPos = cameraPosition.xz + rd.xz * tShadow;
+    float cloudShadow = sampleWeatherCloudShadow(shadowGroundPos);
 
     // Physical terrain shading (raking sun N·L + sky dome bounce + horizon mist)
     float nDotL = clamp(dot(gNorm, uSunDir), 0.0, 1.0);
-    vec3 directGround = sunTint * (0.20 + 2.10 * pow(nDotL, 0.82)) * sunVis * cloudShadow;
+    vec3 directGround = sunTint * (0.22 + 2.25 * pow(nDotL, 0.82)) * sunVis * cloudShadow;
     vec3 skyBounce = mix(uSkyZenith * 0.42 + horizonCol * 0.58, horizonCol * 0.68, uOvercast);
     vec3 ambGround = skyBounce * (0.34 + 0.20 * uOvercast) * (0.14 + 0.86 * sunDaylight);
     vec3 litPlane = albedo * (directGround + ambGround) * (1.0 - uStorminess * 0.35);
 
-    // Grazing sunlit grass sheen when facing the low sun
-    float sheen = pow(max(cosSun, 0.0), 7.0) * exp(-max(-elev, 0.0) * 5.5) * (0.16 + 0.32 * sunsetFactor) * sunVis;
+    // Grazing sunlit grass sheen when facing the low sun (modulated by real cloud shadow!)
+    float sheen = pow(max(cosSun, 0.0), 7.0) * exp(-max(-elev, 0.0) * 5.5) * (0.16 + 0.34 * sunsetFactor) * sunVis * cloudShadow;
     litPlane += sunTint * (albedo + vec3(0.04, 0.035, 0.02)) * sheen * 1.45;
 
     // Seamless atmospheric distance haze matching the base of the foothills (zero hard seam!)
@@ -549,7 +610,7 @@ vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
   // Prevent overexposing the core sun disc itself
   float discSoft = 1.0 - smoothstep(0.993, 0.9994, cosSun) * 0.65;
   // Subtle aerial beam wash over distant hills/plain without crushing meadow contrast
-  float groundMod = mix(1.0, 0.54, groundAlpha);
+  float groundMod = mix(1.0, 0.38, groundAlpha);
 
   float baseGain = mix(0.46, 0.44, uSkyscapeMode);
   float strength =

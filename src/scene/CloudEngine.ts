@@ -626,6 +626,15 @@ export class CloudEngine {
         uSkyscapeMode: { value: initialParams.viewMode === 'skyscape' ? 1.0 : 0.0 },
         uCirrusAmount: { value: 0.65 },
         uStorminess: { value: 0.0 },
+        uWeatherTex: { value: this.skyscapeSystem.getWeatherTexture() },
+        uWindOffset: { value: this.skyscapeSystem.getWindOffset() },
+        uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
+        uSeedWeatherScale: { value: 1.0 },
+        uSeedRot: { value: new THREE.Vector2(1, 0) },
+        uCoverage: { value: initialParams.coverage },
+        uBreaks: { value: initialParams.breaks },
+        uLayerBase: { value: 1.6 },
+        uLayerThickness: { value: 2.7 },
         uSunScreenUv: { value: new THREE.Vector2(0.5, 0.5) },
         uGodRaysTexel: { value: new THREE.Vector2(1 / 256, 1 / 144) },
         uSunScreenWeight: { value: 0.0 },
@@ -1169,6 +1178,18 @@ export class CloudEngine {
     su.uSkyscapeMode.value = isSkyscape ? 1.0 : 0.0;
     su.uCirrusAmount.value = 0.65;
     su.uStorminess.value = isSkyscape ? this.currentSkyAtm.storminess : 0.0;
+    if (isSkyscape) {
+      const ws = this.skyscapeSystem.getWeatherSeedUniforms();
+      su.uWeatherTex.value = this.skyscapeSystem.getWeatherTexture();
+      su.uWindOffset.value = this.skyscapeSystem.getWindOffset();
+      su.uSeedWeatherOffset.value.copy(ws.offset);
+      su.uSeedWeatherScale.value = ws.scale;
+      su.uSeedRot.value.copy(ws.rot);
+      su.uCoverage.value = this.currentSkyAtm.coverage;
+      su.uBreaks.value = this.currentSkyAtm.breaks;
+      su.uLayerBase.value = this.currentSkyAtm.layerBaseKm;
+      su.uLayerThickness.value = this.currentSkyAtm.layerThicknessKm;
+    }
   }
 
   private switchCameraMode(mode: CameraMode): void {

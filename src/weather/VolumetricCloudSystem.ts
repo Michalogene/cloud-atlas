@@ -290,6 +290,23 @@ export class VolumetricCloudSystem {
     return this.textures.detailTex;
   }
 
+  public getWeatherTexture(): THREE.Texture {
+    return this.textures.weatherTex;
+  }
+
+  public getWeatherSeedUniforms(): {
+    offset: THREE.Vector2;
+    scale: number;
+    rot: THREE.Vector2;
+  } {
+    const u = this.material.uniforms;
+    return {
+      offset: u.uSeedWeatherOffset.value as THREE.Vector2,
+      scale: u.uSeedWeatherScale.value as number,
+      rot: u.uSeedRot.value as THREE.Vector2,
+    };
+  }
+
   public getLightningState(): { intensity: number; dir: THREE.Vector3 } {
     return {
       intensity: this.material.uniforms.uLightningIntensity.value as number,
