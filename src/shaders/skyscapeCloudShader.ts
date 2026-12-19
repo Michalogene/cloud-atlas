@@ -54,6 +54,7 @@ uniform float uSeedWeatherScale;// per-seed mesoscale cloud size multiplier
 uniform vec2 uSeedRot;          // (cos, sin) per-seed cloud street orientation
 uniform float uEquirectangular; // > 0.5 renders 360x180 linear HDR equirectangular map directly
 uniform float uHdrSampleOffset; // jitter phase for multi-sample HDRI accumulation
+uniform float uHeroClearRadius; // km foreground radius reserved for real A100 Navier-Stokes hero clouds (0 = full procedural)
 uniform float uTime;
 uniform int uFrameIndex;
 uniform int uMaxSteps;
@@ -368,10 +369,20 @@ float sampleCloudDensityFromWeather(
     finalDensity = smoothstep(0.018, 0.26, baseMass) * mix(0.82, 1.0, baseMass);
   }
 
+  // Hybrid Hero-Cloud foreground handoff: smoothly yields foreground (0..uHeroClearRadius km)
+  // to real Navier-Stokes Colab hero clouds while keeping the full 285 km distant horizon & Overcast seamless!
+  float heroBgMask = 1.0;
+  if (uHeroClearRadius > 0.5 && uEquirectangular < 0.5) {
+    float horizDist = length(p.xz - cameraPosition.xz);
+    heroBgMask = smoothstep(uHeroClearRadius * 0.65, uHeroClearRadius * 1.45, horizDist);
+    // Always preserve distant horizon + sea-of-clouds when high above or in solid Overcast
+    heroBgMask = max(heroBgMask, overcastLock);
+  }
+
   // When flying directly inside the cloud deck, soften immediate <380m fog so volumetric cloud walls & canyons remain visible!
   float nearCamSoft = mix(1.0, smoothstep(0.04, 0.38, tDist), overcastLock * 0.55 + 0.25);
   float verticalMass = mix(0.92, 1.15, smoothstep(0.04, 0.56, hRel));
-  return clamp(finalDensity * verticalMass * nearCamSoft, 0.0, 1.0);
+  return clamp(finalDensity * verticalMass * nearCamSoft * heroBgMask, 0.0, 1.0);
 }
 
 // Fast sun shadow sample (reuses current wm on near steps < 0.7 km -> 1 single 3D tap!)
@@ -658,7 +669,14 @@ void main() {
       vec4 cachedWB;
       vec4 wm = sampleWeatherMacro(p.xz, cachedWB);
       float roughMaxH = mix(0.68, 1.00, wm.w) + 0.26;
+      float horizDist = length(p.xz - cameraPosition.xz);
+      bool inHeroClear =
+        (uHeroClearRadius > 0.5) &&
+        (!isEquirect) &&
+        (overcastLock < 0.05) &&
+        (horizDist < uHeroClearRadius * 0.64);
       bool weatherEmpty =
+        inHeroClear ||
         (wm.x <= 0.004) ||
         (hNorm <= 0.001) ||
         (hNorm >= roughMaxH) ||

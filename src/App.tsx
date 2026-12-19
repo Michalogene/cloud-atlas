@@ -218,6 +218,7 @@ const IconClose = () => (
 
 interface SkyFactoryBridge {
   applyRecipe: (recipe: SkyRecipe) => void;
+  waitForReady: () => Promise<boolean>;
   setQuality: (q: QualityPreset) => void;
   setHudVisible: (visible: boolean) => void;
   renderConverged: (frames?: number) => void;
@@ -451,6 +452,7 @@ function App() {
         setQuality: (q: QualityPreset) => {
           setParams((prev) => ({ ...prev, quality: q }));
         },
+        waitForReady: () => engine.waitForHeroClouds(),
         setHudVisible: (visible: boolean) => {
           setHudVisible(visible);
         },

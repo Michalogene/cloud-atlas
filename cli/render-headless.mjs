@@ -242,6 +242,7 @@ export async function withHeadlessSkySession(opts, fn) {
     }
     const ready = await cdp.evalJs('Boolean(window.__skyFactory)');
     if (!ready) throw new Error('Sky Factory WebGL2 bridge did not initialize.');
+    await cdp.evalJs('window.__skyFactory.waitForReady ? window.__skyFactory.waitForReady() : true');
 
     const session = {
       async setViewport(w, h, mobile = false) {
@@ -261,6 +262,7 @@ export async function withHeadlessSkySession(opts, fn) {
       },
       async applyRecipe(recipe) {
         await cdp.evalJs(`window.__skyFactory.applyRecipe(${JSON.stringify(recipe)})`);
+        await cdp.evalJs('window.__skyFactory.waitForReady ? window.__skyFactory.waitForReady() : true');
         await new Promise((r) => setTimeout(r, 120));
       },
       async renderConverged(frames = 10) {

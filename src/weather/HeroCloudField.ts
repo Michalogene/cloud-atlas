@@ -1,0 +1,703 @@
+import * as THREE from 'three';
+import { CLOUD_FRAGMENT_SHADER, CLOUD_VERTEX_SHADER } from '../shaders/cloudShader';
+import { createSeededRng, normalizeSeed, WeatherRegime } from '../sky/SkyRecipe';
+import { DynamicAtmosphereState, SKY_CLOUD_BASE_KM, SKY_PLANET_RADIUS_KM } from './WeatherSystem';
+import { SKYSCAPE_DEPTH_RANGE_KM } from './VolumetricCloudSystem';
+
+interface HeroVolumeSpec {
+  id: string;
+  url: string;
+  dims: [number, number, number];
+  boxScale: [number, number, number]; // Base aspect ratios from Colab simulation
+  erosion: number;
+  detailFreq: number;
+  wispyShear: number;
+  kind: 'congestus' | 'humilis' | 'anvil';
+}
+
+const CORE_HERO_SPECS: HeroVolumeSpec[] = [
+  {
+    id: 'cumulus_congestus_03',
+    url: './volumes/cumulus_congestus_03.bin.gz',
+    dims: [240, 224, 176],
+    boxScale: [2.78, 1.56, 2.02],
+    erosion: 0.42,
+    detailFreq: 1.18,
+    wispyShear: 0.0,
+    kind: 'congestus',
+  },
+  {
+    id: 'cumulus_congestus_02',
+    url: './volumes/cumulus_congestus_02.bin.gz',
+    dims: [240, 224, 176],
+    boxScale: [2.68, 1.62, 1.92],
+    erosion: 0.42,
+    detailFreq: 1.18,
+    wispyShear: 0.0,
+    kind: 'congestus',
+  },
+  {
+    id: 'cumulus_congestus_04',
+    url: './volumes/cumulus_congestus_04.bin.gz',
+    dims: [240, 224, 176],
+    boxScale: [2.48, 1.74, 1.88],
+    erosion: 0.42,
+    detailFreq: 1.15,
+    wispyShear: 0.0,
+    kind: 'congestus',
+  },
+  {
+    id: 'cumulus_humilis_01',
+    url: './volumes/cumulus_humilis_01.bin.gz',
+    dims: [240, 160, 176],
+    boxScale: [2.76, 1.08, 2.05],
+    erosion: 0.40,
+    detailFreq: 1.22,
+    wispyShear: 0.0,
+    kind: 'humilis',
+  },
+  {
+    id: 'cumulus_humilis_02',
+    url: './volumes/cumulus_humilis_02.bin.gz',
+    dims: [240, 160, 176],
+    boxScale: [2.88, 1.02, 1.96],
+    erosion: 0.40,
+    detailFreq: 1.22,
+    wispyShear: 0.0,
+    kind: 'humilis',
+  },
+  {
+    id: 'cumulus_humilis_03',
+    url: './volumes/cumulus_humilis_03.bin.gz',
+    dims: [240, 160, 176],
+    boxScale: [2.64, 1.12, 2.08],
+    erosion: 0.40,
+    detailFreq: 1.22,
+    wispyShear: 0.0,
+    kind: 'humilis',
+  },
+];
+
+const MOBILE_HERO_SPECS: HeroVolumeSpec[] = [
+  CORE_HERO_SPECS[0],
+  CORE_HERO_SPECS[3],
+  CORE_HERO_SPECS[4],
+];
+
+const STORM_ANVIL_SPEC: HeroVolumeSpec = {
+  id: 'cumulonimbus_anvil_01',
+  url: './volumes/cumulonimbus_anvil_01.bin.gz',
+  dims: [272, 208, 176],
+  boxScale: [3.25, 1.86, 2.05],
+  erosion: 0.36,
+  detailFreq: 1.05,
+  wispyShear: 0.72,
+  kind: 'anvil',
+};
+
+interface LoadedHeroVolume {
+  spec: HeroVolumeSpec;
+  texture: THREE.Data3DTexture;
+}
+
+interface HeroInstance {
+  specKind: 'congestus' | 'humilis' | 'anvil';
+  variantIdx: number;
+  baseX: number;         // km relative to wrap grid origin
+  baseZ: number;         // km relative to wrap grid origin
+  altOffsetKm: number;   // small vertical scatter above LCL base
+  rotY: number;          // radians
+  scaleKm: number;       // uniform km multiplier on boxScale
+  aspectXZ: number;      // subtle horizontal stretch (0.86..1.18) so every cloud has a unique silhouette
+  aspectY: number;       // subtle height variation (0.88..1.14)
+  detailOffset: THREE.Vector3;
+  densityMul: number;
+  coverageThreshold: number; // 0..0.95 — cloud appears when uCoverage >= threshold
+  // Dynamic per-frame cached transform/culling values
+  worldPos: THREE.Vector3;
+  boxHalf: THREE.Vector3;
+  boundingRadius: number;
+  distSq: number;
+}
+
+const WRAP_SPAN_KM = 54.0;
+const WRAP_HALF_KM = WRAP_SPAN_KM * 0.5;
+
+async function fetchAndDecompressUint8(url: string): Promise<Uint8Array<ArrayBuffer>> {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`Hero volume load failed (${response.status}): ${url}`);
+  }
+  const rawBuffer = await response.arrayBuffer();
+  const bytes = new Uint8Array(rawBuffer);
+  const isGzip = bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (!isGzip) return bytes;
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const decompressed = await new Response(stream).arrayBuffer();
+  return new Uint8Array(decompressed);
+}
+
+function makeR8Texture(data: Uint8Array<ArrayBuffer>, dims: [number, number, number]): THREE.Data3DTexture {
+  const [nx, ny, nz] = dims;
+  const expected = nx * ny * nz;
+  const tex = new THREE.Data3DTexture(
+    data.byteLength === expected ? data : data.subarray(0, expected),
+    nx,
+    ny,
+    nz
+  );
+  tex.format = THREE.RedFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.internalFormat = 'R8';
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.wrapR = THREE.ClampToEdgeWrapping;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function wrapCoord(v: number, center: number): number {
+  let d = v - center;
+  d = ((((d + WRAP_HALF_KM) % WRAP_SPAN_KM) + WRAP_SPAN_KM) % WRAP_SPAN_KM) - WRAP_HALF_KM;
+  return center + d;
+}
+
+function smoothstep(e0: number, e1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - e0) / Math.max(e1 - e0, 1e-5)));
+  return t * t * (3 - 2 * t);
+}
+
+export interface HeroRenderOptions {
+  atmosphere: DynamicAtmosphereState;
+  sunDir: THREE.Vector3;
+  windOffset: THREE.Vector2;
+  density: number;
+  detail: number;
+  simTime: number;
+  frameIndex: number;
+  maxPrimarySteps: number;
+  lightSteps: number;
+  lightningIntensity: number;
+  lightningDir: THREE.Vector3;
+  dt: number;
+}
+
+/**
+ * Hybrid Fluid-Simulated Hero Cloud Field for Skyscape
+ *
+ * Streams 2-4 real A100 Navier-Stokes fluid volumes (~1-2 MB gzip) asynchronously in the background,
+ * places 10-22 non-overlapping seeded cloud cathedrals across 360° around the camera (1 unit = 1 km),
+ * frustum-culls & back-to-front sorts them, and composites them over the distant procedural sky using
+ * exact hardware premultiplied-alpha radiative transfer.
+ */
+export class HeroCloudField {
+  private readonly compact: boolean;
+  private readonly scene: THREE.Scene;
+  private readonly boxGeom: THREE.BoxGeometry;
+  private readonly placeholderTex: THREE.Data3DTexture;
+  private readonly material: THREE.ShaderMaterial;
+  private readonly mesh: THREE.Mesh;
+
+  private readonly loadedMap = new Map<string, LoadedHeroVolume>();
+  private readonly congestusPool: LoadedHeroVolume[] = [];
+  private readonly humilisPool: LoadedHeroVolume[] = [];
+  private anvilVol: LoadedHeroVolume | null = null;
+
+  private coreLoadingPromise: Promise<void> | null = null;
+  private anvilLoadingPromise: Promise<void> | null = null;
+  private coreReady = false;
+  private disposed = false;
+  private fadeIn = 0.0;
+
+  private activeSeed = -1;
+  private activeRegime: WeatherRegime = 'fair';
+  private instances: HeroInstance[] = [];
+
+  private readonly frustum = new THREE.Frustum();
+  private readonly projScreenMat = new THREE.Matrix4();
+  private readonly tmpSphere = new THREE.Sphere();
+  private readonly tmpRigidMat = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpScaleOne = new THREE.Vector3(1, 1, 1);
+  private readonly yAxis = new THREE.Vector3(0, 1, 0);
+  private readonly visibleList: HeroInstance[] = [];
+
+  constructor(detailTex: THREE.Data3DTexture, hdrEncodeScale: number, compact = false) {
+    this.compact = compact;
+    this.scene = new THREE.Scene();
+    this.boxGeom = new THREE.BoxGeometry(1, 1, 1);
+
+    const placeholder = makeR8Texture(new Uint8Array([0]), [1, 1, 1]);
+    this.placeholderTex = placeholder;
+
+    // Exact hardware premultiplied-alpha radiative transfer over distant procedural sky:
+    //   out.rgb = 1 * L_hero + T_hero * L_bg
+    //   out.a   = 0 * T_hero + T_hero * T_bg
+    this.material = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: CLOUD_VERTEX_SHADER,
+      fragmentShader: CLOUD_FRAGMENT_SHADER,
+      side: THREE.BackSide,
+      depthTest: false,
+      depthWrite: false,
+      transparent: true,
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.SrcAlphaFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.ZeroFactor,
+      blendDstAlpha: THREE.SrcAlphaFactor,
+      uniforms: {
+        uVolume: { value: placeholder },
+        uDetailVolume: { value: detailTex },
+        uInvModel: { value: new THREE.Matrix4() },
+        uBoxHalf: { value: new THREE.Vector3(1, 1, 1) },
+        uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
+        uAerialScale: { value: 0.0135 },
+        uZoomScale: { value: 1.0 },
+        uDensity: { value: 3.0 },
+        uDetail: { value: 0.44 },
+        uDetailFreq: { value: 1.15 },
+        uWispyShear: { value: 0.0 },
+        uTime: { value: 0.0 },
+        uFrameIndex: { value: 0 },
+        uPrimarySteps: { value: 52 },
+        uLightSteps: { value: 5 },
+        uHdrEncodeScale: { value: hdrEncodeScale },
+        uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5) },
+        uSunColor: { value: new THREE.Vector3(1.0, 0.95, 0.86) },
+        uSunIntensity: { value: 3.4 },
+        uSkyZenith: { value: new THREE.Vector3(0.014, 0.085, 0.44) },
+        uSkyHorizon: { value: new THREE.Vector3(0.34, 0.60, 0.90) },
+        uAmbientTop: { value: new THREE.Vector3(0.19, 0.39, 0.86) },
+        uAmbientBottom: { value: new THREE.Vector3(0.064, 0.096, 0.17) },
+        uOvercast: { value: 0.0 },
+        uOpacityScale: { value: 1.0 },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
+        uLightningIntensity: { value: 0.0 },
+        uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
+      },
+    });
+
+    this.mesh = new THREE.Mesh(this.boxGeom, this.material);
+    this.mesh.frustumCulled = false;
+    this.scene.add(this.mesh);
+  }
+
+  /** Starts non-blocking background streaming of the core real Colab Navier-Stokes volumes (~1-2 MB) */
+  public preloadCore(): Promise<void> {
+    if (this.coreLoadingPromise) return this.coreLoadingPromise;
+    const specs = this.compact ? MOBILE_HERO_SPECS : CORE_HERO_SPECS;
+
+    this.coreLoadingPromise = Promise.all(
+      specs.map(async (spec) => {
+        try {
+          const data = await fetchAndDecompressUint8(spec.url);
+          if (this.disposed) return;
+          const texture = makeR8Texture(data, spec.dims);
+          const loaded: LoadedHeroVolume = { spec, texture };
+          this.loadedMap.set(spec.id, loaded);
+          if (spec.kind === 'congestus') this.congestusPool.push(loaded);
+          else if (spec.kind === 'humilis') this.humilisPool.push(loaded);
+        } catch {
+          // Graceful degradation: procedural Skyscape remains 100% functional if a volume fails
+        }
+      })
+    ).then(() => {
+      if (!this.disposed && (this.congestusPool.length > 0 || this.humilisPool.length > 0)) {
+        this.coreReady = true;
+      }
+    });
+
+    return this.coreLoadingPromise;
+  }
+
+  /** Lazily streams the real A100 Cumulonimbus Anvil supercell when Storm regime is active */
+  private ensureStormAnvil(): void {
+    if (this.anvilLoadingPromise || this.compact) return;
+    this.anvilLoadingPromise = (async () => {
+      try {
+        const data = await fetchAndDecompressUint8(STORM_ANVIL_SPEC.url);
+        if (this.disposed) return;
+        const texture = makeR8Texture(data, STORM_ANVIL_SPEC.dims);
+        this.anvilVol = { spec: STORM_ANVIL_SPEC, texture };
+        this.loadedMap.set(STORM_ANVIL_SPEC.id, this.anvilVol);
+      } catch {
+        // Ignore gracefully
+      }
+    })();
+  }
+
+  public isReady(): boolean {
+    return this.coreReady;
+  }
+
+  public async waitForReady(): Promise<boolean> {
+    if (!this.coreReady) {
+      await this.preloadCore();
+    }
+    if (this.activeRegime === 'storm' && this.anvilLoadingPromise) {
+      await this.anvilLoadingPromise;
+    }
+    return this.coreReady;
+  }
+
+  public snapFadeIn(): void {
+    if (this.coreReady) this.fadeIn = 1.0;
+  }
+
+  /**
+   * Deterministically builds a non-overlapping 360° Poisson-disc layout of real fluid-simulated
+   * hero clouds for the given seed & weather regime.
+   */
+  public syncSeedAndRegime(seed: number, regime: WeatherRegime): void {
+    const s = normalizeSeed(seed);
+    if (regime === 'storm') this.ensureStormAnvil();
+    if (s === this.activeSeed && regime === this.activeRegime && this.instances.length > 0) {
+      return;
+    }
+    this.activeSeed = s;
+    this.activeRegime = regime;
+
+    const rng = createSeededRng(s ^ (regime === 'storm' ? 0x9e3779b9 : 0x517cc1b7));
+    const maxCount = this.compact ? 16 : 36;
+    const placed: HeroInstance[] = [];
+
+    const tryAdd = (
+      kind: 'congestus' | 'humilis' | 'anvil',
+      x: number,
+      z: number,
+      scaleKm: number,
+      coverageThreshold: number,
+      densityMul: number,
+      overlapAllowance = 0.86
+    ): boolean => {
+      const refBox =
+        kind === 'anvil'
+          ? STORM_ANVIL_SPEC.boxScale
+          : kind === 'congestus'
+            ? CORE_HERO_SPECS[0].boxScale
+            : CORE_HERO_SPECS[3].boxScale;
+      const aspectXZ = 0.86 + rng() * 0.34;
+      const aspectY = kind === 'anvil' ? 0.94 + rng() * 0.14 : 0.86 + rng() * 0.28;
+      const halfX = refBox[0] * 0.5 * scaleKm * aspectXZ;
+      const halfY = refBox[1] * 0.5 * scaleKm * aspectY;
+      const halfZ = refBox[2] * 0.5 * scaleKm / Math.sqrt(aspectXZ);
+      const radXZ = Math.hypot(halfX, halfZ);
+
+      for (const other of placed) {
+        const dx = x - other.baseX;
+        const dz = z - other.baseZ;
+        const otherRadXZ = Math.hypot(other.boxHalf.x, other.boxHalf.z);
+        const minDist = (radXZ + otherRadXZ) * overlapAllowance;
+        if (dx * dx + dz * dz < minDist * minDist) return false;
+      }
+
+      placed.push({
+        specKind: kind,
+        variantIdx: Math.floor(rng() * 18),
+        baseX: x,
+        baseZ: z,
+        altOffsetKm: (rng() - 0.5) * 0.14,
+        rotY: rng() * Math.PI * 2.0,
+        scaleKm,
+        aspectXZ,
+        aspectY,
+        detailOffset: new THREE.Vector3(rng() * 14.0, rng() * 14.0, rng() * 14.0),
+        densityMul,
+        coverageThreshold,
+        worldPos: new THREE.Vector3(),
+        boxHalf: new THREE.Vector3(halfX, halfY, halfZ),
+        boundingRadius: Math.hypot(halfX, halfY, halfZ),
+        distSq: 0,
+      });
+      return true;
+    };
+
+    // 1. Cinematic foreground & midground composition in the forward hemisphere (-Z):
+    //    Creates layered depth (near overhead puffs -> grand midground cumulus banks -> horizon bridge)
+    //    so every seed opens with an immersive, asymmetrical real-fluid skyscape!
+    const primarySide = rng() < 0.5 ? -1 : 1;
+
+    // Hero Cathedral A (mid-near forward flank, asymmetric composition — never symmetrical twin blobs!)
+    const heroAngle1 = -Math.PI * 0.5 + primarySide * (0.14 + rng() * 0.24);
+    const heroDist1 = regime === 'storm' ? 10.5 + rng() * 2.8 : 7.8 + rng() * 2.8;
+    const heroKind1 = regime === 'storm' && !this.compact ? 'anvil' : 'congestus';
+    const heroScale1 = heroKind1 === 'anvil' ? 2.55 + rng() * 0.35 : 2.15 + rng() * 0.42;
+    const h1x = Math.cos(heroAngle1) * heroDist1;
+    const h1z = Math.sin(heroAngle1) * heroDist1;
+    tryAdd(heroKind1, h1x, h1z, heroScale1, 0.05, 1.04, 0.80);
+
+    // Shoulder cloud nestled naturally next to Hero Cathedral A (forms an authentic multi-cell cloud bank!)
+    const shoulderAngle = heroAngle1 + primarySide * (0.28 + rng() * 0.14);
+    const shoulderDist = heroDist1 + 1.8 + rng() * 2.6;
+    tryAdd(
+      'humilis',
+      Math.cos(shoulderAngle) * shoulderDist,
+      Math.sin(shoulderAngle) * shoulderDist,
+      1.75 + rng() * 0.45,
+      0.08,
+      0.98,
+      0.76
+    );
+
+    // Hero Cathedral B (opposite flank at a distinctly different depth & scale for natural perspective!)
+    const heroAngle2 = -Math.PI * 0.5 - primarySide * (0.22 + rng() * 0.30);
+    const heroDist2 = 12.2 + rng() * 4.2;
+    tryAdd(
+      'congestus',
+      Math.cos(heroAngle2) * heroDist2,
+      Math.sin(heroAngle2) * heroDist2,
+      2.35 + rng() * 0.55,
+      0.10,
+      1.02,
+      0.82
+    );
+
+    // Close-in foreground fair-weather cumulus puff (gives dramatic overhead 3D parallax!)
+    const nearAngle = -Math.PI * 0.5 - primarySide * (0.36 + rng() * 0.28);
+    const nearDist = 4.8 + rng() * 2.2;
+    tryAdd(
+      'humilis',
+      Math.cos(nearAngle) * nearDist,
+      Math.sin(nearAngle) * nearDist,
+      1.35 + rng() * 0.42,
+      0.14,
+      0.95,
+      0.80
+    );
+
+    // Mid-far bridge cumulus cluster (15-21 km forward) seamlessly connecting Hero foreground to procedural horizon!
+    for (let b = 0; b < 4; b++) {
+      const bAngle = -Math.PI * 0.5 + ((b - 1.5) * 0.34) + (rng() - 0.5) * 0.16;
+      const bDist = 15.5 + rng() * 6.5;
+      const bKind = b % 2 === 0 ? 'congestus' : 'humilis';
+      tryAdd(
+        bKind,
+        Math.cos(bAngle) * bDist,
+        Math.sin(bAngle) * bDist,
+        (bKind === 'congestus' ? 2.1 : 1.9) + rng() * 0.65,
+        0.14 + b * 0.05,
+        0.96 + rng() * 0.12,
+        0.78
+      );
+    }
+
+    // Extra storm feeder towers flanking the supercell trunk so it roots organically into the storm front
+    if (regime === 'storm' && !this.compact) {
+      for (let sf = 0; sf < 3; sf++) {
+        const fa = heroAngle1 + (sf - 1) * 0.38 + (rng() - 0.5) * 0.14;
+        const fd = heroDist1 + 3.5 + rng() * 5.0;
+        tryAdd('congestus', Math.cos(fa) * fd, Math.sin(fa) * fd, 2.0 + rng() * 0.6, 0.20, 1.12, 0.76);
+      }
+      const a2 = -Math.PI * 0.5 - primarySide * (0.48 + rng() * 0.45);
+      const d2 = 17.5 + rng() * 5.5;
+      tryAdd('anvil', Math.cos(a2) * d2, Math.sin(a2) * d2, 2.65 + rng() * 0.45, 0.28, 1.14, 0.80);
+    }
+
+    // 2. Populate full 360° surrounding skyscape (near, mid, and outer transition ring up to 26 km)
+    let attempts = 0;
+    while (placed.length < maxCount && attempts < 420) {
+      attempts++;
+      const angle = rng() * Math.PI * 2.0;
+      const u = rng();
+      const dist = 5.2 + Math.sqrt(u) * 21.0;
+      const x = Math.cos(angle) * dist;
+      const z = Math.sin(angle) * dist;
+      const isCongestus =
+        regime === 'storm' ? rng() < 0.76 : regime === 'broken' ? rng() < 0.62 : rng() < 0.52;
+      const kind = isCongestus ? 'congestus' : 'humilis';
+      const scaleKm = isCongestus ? 1.75 + rng() * 0.95 : 1.45 + rng() * 0.85;
+      const orderFrac = placed.length / maxCount;
+      const covThresh = 0.08 + orderFrac * 0.62;
+      tryAdd(kind, x, z, scaleKm, covThresh, 0.92 + rng() * 0.18, 0.82);
+    }
+
+    this.instances = placed;
+  }
+
+  /**
+   * Computes current foreground clear radius (km) that procedural Skyscape yields to Hero Fluid Clouds.
+   * Compact 13.5 km radius lets distant procedural clouds weave organically right behind midground Hero clouds!
+   */
+  public getActiveClearRadiusKm(coverage: number, camAltKm: number): number {
+    if (!this.coreReady || this.fadeIn < 0.05) return 0.0;
+    const overcastFade = 1.0 - smoothstep(0.84, 0.95, coverage);
+    const highAltFade = 1.0 - smoothstep(4.5, 5.6, camAltKm);
+    const weight = this.fadeIn * overcastFade * highAltFade;
+    return 13.5 * weight;
+  }
+
+  private resolveVolume(inst: HeroInstance): LoadedHeroVolume | null {
+    if (inst.specKind === 'anvil' && this.anvilVol) return this.anvilVol;
+    if (inst.specKind === 'congestus' && this.congestusPool.length > 0) {
+      return this.congestusPool[inst.variantIdx % this.congestusPool.length];
+    }
+    if (this.humilisPool.length > 0) {
+      return this.humilisPool[inst.variantIdx % this.humilisPool.length];
+    }
+    return this.congestusPool[0] ?? null;
+  }
+
+  /**
+   * Renders all frustum-visible real Colab Navier-Stokes hero clouds back-to-front into the active
+   * Skyscape render target using exact hardware premultiplied-alpha blending.
+   */
+  public render(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    opts: HeroRenderOptions
+  ): number {
+    if (!this.coreReady || this.instances.length === 0) return 0;
+
+    if (this.fadeIn < 1.0) {
+      this.fadeIn = Math.min(1.0, this.fadeIn + Math.max(opts.dt, 0.016) * 2.4);
+    }
+
+    const atm = opts.atmosphere;
+    const cov = atm.coverage;
+    if (cov <= 0.03) return 0;
+
+    // Smooth crossfade out into continuous procedural ceiling in solid Overcast (86-96%) or high cruise (>4.6 km)
+    const overcastWeight = 1.0 - smoothstep(0.85, 0.95, cov);
+    const highAltWeight = 1.0 - smoothstep(4.55, 5.55, camera.position.y);
+    const globalOpacity = this.fadeIn * overcastWeight * highAltWeight;
+    if (globalOpacity <= 0.01) return 0;
+
+    // Update view frustum for tight culling
+    this.projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this.frustum.setFromProjectionMatrix(this.projScreenMat);
+
+    const camX = camera.position.x;
+    const camY = camera.position.y;
+    const camZ = camera.position.z;
+    const windX = opts.windOffset.x;
+    const windZ = opts.windOffset.y;
+
+    this.visibleList.length = 0;
+    for (let i = 0; i < this.instances.length; i++) {
+      const inst = this.instances[i];
+      if (cov < inst.coverageThreshold) continue;
+
+      // Infinite 74 km toroidal wrapping around camera + exact world wind advection (-windOffset matches Skyscape!)
+      const wx = wrapCoord(inst.baseX - windX, camX);
+      const wz = wrapCoord(inst.baseZ - windZ, camZ);
+      const dx = wx - camX;
+      const dz = wz - camZ;
+      const horizDistSq = dx * dx + dz * dz;
+
+      // Soft outer horizon fade past 22..28 km so clouds dissolve into procedural horizon seamlessly
+      if (horizDistSq > 28.5 * 28.5) continue;
+
+      const vol = this.resolveVolume(inst);
+      if (!vol) continue;
+
+      const sx = vol.spec.boxScale[0] * inst.scaleKm * inst.aspectXZ;
+      const sy = vol.spec.boxScale[1] * inst.scaleKm * inst.aspectY;
+      const sz = (vol.spec.boxScale[2] * inst.scaleKm) / Math.sqrt(inst.aspectXZ);
+      const halfY = sy * 0.5;
+
+      // Ground flat LCL cloud base cleanly on exact atmospheric layerBaseKm (aligned 1:1 with distant deck!)
+      const earthDip = horizDistSq / (2.0 * SKY_PLANET_RADIUS_KM);
+      const baseAlt = atm.layerBaseKm || SKY_CLOUD_BASE_KM;
+      const wy = baseAlt + halfY * 0.56 + inst.altOffsetKm - earthDip;
+
+      inst.worldPos.set(wx, wy, wz);
+      inst.boxHalf.set(sx * 0.5, halfY, sz * 0.5);
+      inst.boundingRadius = Math.hypot(sx * 0.5, halfY, sz * 0.5);
+
+      this.tmpSphere.center.copy(inst.worldPos);
+      this.tmpSphere.radius = inst.boundingRadius;
+      if (!this.frustum.intersectsSphere(this.tmpSphere)) continue;
+
+      const dy = wy - camY;
+      inst.distSq = horizDistSq + dy * dy;
+      this.visibleList.push(inst);
+    }
+
+    if (this.visibleList.length === 0) return 0;
+
+    // Exact back-to-front painter's sort (farther clouds drawn first -> exact premultiplied alpha compositing!)
+    this.visibleList.sort((a, b) => b.distSq - a.distSq);
+
+    const u = this.material.uniforms;
+    u.uSunDir.value.copy(opts.sunDir);
+    u.uSunColor.value.set(atm.sunColor[0], atm.sunColor[1], atm.sunColor[2]);
+    // Calibrated against skyscapeCloudShader's directLight factor (0.33 vs 0.52) for seamless horizon match
+    u.uSunIntensity.value = atm.sunIntensity * 0.76;
+    u.uSkyZenith.value.set(atm.skyZenith[0], atm.skyZenith[1], atm.skyZenith[2]);
+    u.uSkyHorizon.value.set(atm.skyHorizon[0], atm.skyHorizon[1], atm.skyHorizon[2]);
+    u.uAmbientTop.value.set(atm.ambientTop[0], atm.ambientTop[1], atm.ambientTop[2]);
+    u.uAmbientBottom.value.set(atm.ambientBottom[0], atm.ambientBottom[1], atm.ambientBottom[2]);
+    u.uOvercast.value = atm.overcast;
+    u.uTime.value = opts.simTime;
+    u.uFrameIndex.value = opts.frameIndex;
+    u.uLightSteps.value = opts.lightSteps;
+    u.uLightningIntensity.value = opts.lightningIntensity;
+    u.uLightningDir.value.copy(opts.lightningDir);
+
+    const airDensity = Math.exp(-Math.max(camY, 0.02) * 0.12);
+    u.uAerialScale.value = (0.0068 + 0.0077 * airDensity) * (1.0 + 0.16 * atm.overcast);
+
+    const zoomScale = Math.max(0.75, Math.min(2.4, 52.0 / Math.max(camera.fov, 20)));
+    u.uZoomScale.value = zoomScale;
+
+    for (let i = 0; i < this.visibleList.length; i++) {
+      const inst = this.visibleList[i];
+      const vol = this.resolveVolume(inst);
+      if (!vol) continue;
+
+      const dist = Math.sqrt(inst.distSq);
+      const distFade = 1.0 - smoothstep(20.0, 28.0, dist);
+      const covFade = smoothstep(inst.coverageThreshold, inst.coverageThreshold + 0.14, cov);
+      const opacityScale = globalOpacity * distFade * covFade;
+      if (opacityScale <= 0.01) continue;
+
+      // Rigid world-space transform (translation + Y-rotation ONLY -> exact world km preserved in uInvModel!)
+      this.tmpQuat.setFromAxisAngle(this.yAxis, inst.rotY);
+      this.tmpRigidMat.compose(inst.worldPos, this.tmpQuat, this.tmpScaleOne);
+      u.uInvModel.value.copy(this.tmpRigidMat).invert();
+
+      this.mesh.position.copy(inst.worldPos);
+      this.mesh.quaternion.copy(this.tmpQuat);
+      this.mesh.scale.set(inst.boxHalf.x * 2.0, inst.boxHalf.y * 2.0, inst.boxHalf.z * 2.0);
+      this.mesh.updateMatrixWorld(true);
+
+      // Distance-adaptive primary steps: razor-sharp close-up, lightweight in midground
+      const distLod = 1.0 - smoothstep(8.0, 25.0, dist);
+      const steps = Math.max(24, Math.round(opts.maxPrimarySteps * (0.48 + 0.52 * distLod)));
+
+      u.uVolume.value = vol.texture;
+      u.uBoxHalf.value.copy(inst.boxHalf);
+      u.uDetailOffset.value.copy(inst.detailOffset);
+      u.uPrimarySteps.value = steps;
+      u.uDensity.value = opts.density * inst.densityMul * 0.96;
+      u.uDetail.value = Math.min(0.62, vol.spec.erosion * (0.65 + 0.65 * opts.detail));
+      u.uDetailFreq.value = vol.spec.detailFreq;
+      u.uWispyShear.value = vol.spec.wispyShear;
+      u.uOpacityScale.value = opacityScale;
+
+      renderer.render(this.scene, camera);
+    }
+
+    return this.visibleList.length;
+  }
+
+  public dispose(): void {
+    this.disposed = true;
+    for (const v of this.loadedMap.values()) {
+      v.texture.dispose();
+    }
+    this.loadedMap.clear();
+    this.congestusPool.length = 0;
+    this.humilisPool.length = 0;
+    this.anvilVol = null;
+    this.placeholderTex.dispose();
+    this.boxGeom.dispose();
+    this.material.dispose();
+  }
+}

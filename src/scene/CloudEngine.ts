@@ -25,6 +25,7 @@ import {
   SKYSCAPE_DEPTH_RANGE_KM,
   VolumetricCloudSystem,
 } from '../weather/VolumetricCloudSystem';
+import { HeroCloudField } from '../weather/HeroCloudField';
 import {
   ALTITUDE_VIEW_PRESETS,
   DynamicAtmosphereState,
@@ -261,9 +262,10 @@ export class CloudEngine {
   private detailTexture: THREE.Data3DTexture | null = null;
   private volumeTexture: THREE.Data3DTexture | null = null;
 
-  // Game-ready continuous Skyscape volumetric weather subsystem
+  // Game-ready continuous Skyscape volumetric weather subsystem + real Colab fluid Hero Cloud Field
   private readonly isCompactMobile: boolean;
   private readonly skyscapeSystem: VolumetricCloudSystem;
+  private readonly heroCloudField: HeroCloudField;
   private currentSkyAtm: DynamicAtmosphereState;
   private timelapseStormOverride: number | undefined = undefined;
   private timelapseEmitAccum = 0.0;
@@ -490,6 +492,13 @@ export class CloudEngine {
       this.isCompactMobile
     );
     this.skyscapeSystem.applySeed(initialParams.seed);
+    this.heroCloudField = new HeroCloudField(
+      this.skyscapeSystem.getDetailTexture(),
+      this.hdrEncodeScale,
+      this.isCompactMobile
+    );
+    this.heroCloudField.syncSeedAndRegime(initialParams.seed, initialParams.weatherRegime);
+    void this.heroCloudField.preloadCore();
     this.currentSkyAtm = evaluateWeatherAtmosphere({
       regime: initialParams.weatherRegime,
       timeOfDay: initialParams.timeOfDay,
@@ -658,6 +667,7 @@ export class CloudEngine {
         uAmbientBottom: { value: new THREE.Vector3(...look.ambientBottom) },
         uOvercast: { value: look.overcast },
         uOpacityScale: { value: 1.0 },
+        uDepthRange: { value: SINGLE_DEPTH_RANGE },
         uLightningIntensity: { value: 0.0 },
         uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
       },
@@ -842,6 +852,16 @@ export class CloudEngine {
     }
   }
 
+  /** Wait until real A100 Navier-Stokes hero clouds are loaded & snapped to 100% opacity (used by CLI/MCP exports) */
+  public async waitForHeroClouds(): Promise<boolean> {
+    const ok = await this.heroCloudField.waitForReady();
+    if (ok) {
+      this.heroCloudField.snapFadeIn();
+      this.historyValid = false;
+    }
+    return ok;
+  }
+
   /** Renders a true un-tonemapped 360°×180° Linear HDR Float32 equirectangular image for .hdr export */
   public captureEquirectangularHDR(
     width = 2048,
@@ -851,6 +871,8 @@ export class CloudEngine {
     this.camera.updateMatrixWorld();
     this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
     this.syncUniforms();
+    // Ensure 360° HDRI uses full uninterrupted procedural horizon with zero foreground clear hole
+    this.skyscapeSystem.setHeroClearRadius(0.0);
     return this.skyscapeSystem.renderEquirectangularHDR(
       this.renderer,
       this.camera,
@@ -898,6 +920,10 @@ export class CloudEngine {
 
     if (seedChanged) {
       this.skyscapeSystem.applySeed(next.seed);
+      this.historyValid = false;
+    }
+    if (seedChanged || regimeChanged) {
+      this.heroCloudField.syncSeedAndRegime(next.seed, next.weatherRegime);
       this.historyValid = false;
     }
 
@@ -980,6 +1006,7 @@ export class CloudEngine {
     cancelAnimationFrame(this.rafId);
     this.unbindEvents();
 
+    this.heroCloudField.dispose();
     this.skyscapeSystem.dispose();
     if (this.volumeTexture) {
       this.volumeTexture.dispose();
@@ -1441,11 +1468,37 @@ export class CloudEngine {
     }
 
     if (this.params.viewMode === 'skyscape') {
-      // Pass 1 (Skyscape): Quarter-resolution 2x2 Bayer interleaved volumetric raymarch (4x fewer rays!)
+      const quality = QUALITY_CONFIG[this.params.quality];
+      // Yield foreground procedural ring to real Colab A100 Navier-Stokes hero clouds once streamed
+      const heroClearKm = this.heroCloudField.getActiveClearRadiusKm(
+        this.currentSkyAtm.coverage,
+        this.camera.position.y
+      );
+      this.skyscapeSystem.setHeroClearRadius(heroClearKm);
+
+      // Pass 1A (Skyscape): Distant 285 km procedural clouds + solid Overcast strata
       this.renderer.setRenderTarget(this.skyCloudRT);
       this.renderer.setClearColor(0x000000, 1.0);
       this.renderer.clear(true, false, false);
       this.skyscapeSystem.render(this.renderer, this.camera);
+
+      // Pass 1B (Hybrid Hero Field): Real A100 Navier-Stokes fluid volumes composited front-of-horizon
+      // via exact hardware premultiplied-alpha radiative transfer (zero extra RT or resolve cost!)
+      const lightning = this.skyscapeSystem.getLightningState();
+      this.heroCloudField.render(this.renderer, this.camera, {
+        atmosphere: this.currentSkyAtm,
+        sunDir: this.tmpSunDir,
+        windOffset: this.skyscapeSystem.getWindOffset(),
+        density: this.params.density,
+        detail: this.params.detail,
+        simTime: this.simTime,
+        frameIndex: this.frameIndex,
+        maxPrimarySteps: Math.min(quality.primary, 64),
+        lightSteps: Math.min(quality.light, 5),
+        lightningIntensity: lightning.intensity,
+        lightningDir: lightning.dir,
+        dt,
+      });
 
       // Pass 2 (Skyscape): Full-resolution 2x2 temporal reconstruction + wind-compensated 3x3 AABB clamping
       const sru = this.skyResolveMaterial.uniforms;

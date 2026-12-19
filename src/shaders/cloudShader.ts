@@ -377,6 +377,7 @@ uniform vec3 uAmbientTop;
 uniform vec3 uAmbientBottom;
 uniform float uOvercast;
 uniform float uOpacityScale;
+uniform float uDepthRange;
 uniform float uLightningIntensity;
 uniform vec3 uLightningDir;
 
@@ -684,19 +685,24 @@ void main() {
   float opacity = 1.0 - transmittance;
   float tWeighted = depthDen > 1e-4 ? (depthNum / depthDen) : 0.0;
 
-  // Physical aerial perspective toward horizon sky (progressively blends distant Skyscape clouds into horizon!)
+  // Physical aerial perspective matched 1:1 to Skyscape horizon & twilight sky
   if (tWeighted > 0.001 && opacity > 0.001) {
-    float sunsetF = clamp(1.0 - smoothstep(-0.04, 0.26, uSunDir.y), 0.0, 1.0) * (1.0 - uOvercast);
-    vec3 horCol = mix(uSkyHorizon, vec3(1.26, 0.40, 0.13), sunsetF * 0.86);
-    float horizBias = pow(1.0 - max(rdWorld.y, 0.0), 2.8);
-    vec3 aerialCol = mix(uSkyZenith * 0.85 + horCol * 0.25, horCol, horizBias);
-    aerialCol += effSunColor * pow(max(cosTheta, 0.0), 4.5) * (0.20 + 0.32 * sunsetF) * (1.0 - uOvercast * 0.8) * sunDaylight;
-    float aerialMix = (1.0 - exp(-tWeighted * uAerialScale)) * 0.90;
+    float sunsetF = clamp(1.0 - smoothstep(-0.04, 0.22, uSunDir.y), 0.0, 1.0) * (1.0 - uOvercast);
+    float duskF = clamp(smoothstep(-0.08, 0.005, uSunDir.y) * (1.0 - smoothstep(0.025, 0.095, uSunDir.y)), 0.0, 1.0);
+    float twiF = clamp(1.0 - smoothstep(-0.13, 0.01, uSunDir.y), 0.0, 1.0);
+    vec3 horCol = mix(uSkyHorizon, vec3(1.18, 0.34, 0.11), sunsetF * 0.55);
+    horCol = mix(horCol, vec3(1.32, 0.26, 0.11), duskF * 0.48 * (1.0 - uOvercast));
+    horCol = mix(horCol, vec3(0.045, 0.062, 0.135), twiF * 0.80);
+    vec3 zenCol = mix(uSkyZenith, vec3(0.006, 0.013, 0.048), twiF * 0.80);
+    float horizBias = pow(1.0 - max(rdWorld.y, 0.0), 2.5);
+    vec3 aerialCol = mix(zenCol * 0.85 + horCol * 0.28, horCol, horizBias);
+    aerialCol += effSunColor * pow(max(cosTheta, 0.0), 4.0) * (0.20 + 0.36 * sunsetF) * (1.0 - uOvercast * 0.8) * sunDaylight;
+    float aerialMix = (1.0 - exp(-tWeighted * uAerialScale)) * 0.92;
     scatteredLight = mix(scatteredLight, aerialCol * opacity, aerialMix);
   }
 
   outColor = vec4(scatteredLight * uHdrEncodeScale, transmittance);
   // Premultiplied depth for exact multi-cloud hardware alpha blending (RGB: 1*src + A_src*dst)
-  outDepth = vec4((tWeighted / 160.0) * opacity, opacity, 0.0, transmittance);
+  outDepth = vec4((tWeighted / max(uDepthRange, 1.0)) * opacity, opacity, 0.0, transmittance);
 }
 `;

@@ -102,6 +102,7 @@ export class VolumetricCloudSystem {
         uSeedRot: { value: new THREE.Vector2(1, 0) },
         uEquirectangular: { value: 0.0 },
         uHdrSampleOffset: { value: 0.0 },
+        uHeroClearRadius: { value: 0.0 },
         uTime: { value: 0.0 },
         uFrameIndex: { value: 0 },
         uMaxSteps: { value: 64 },
@@ -279,6 +280,21 @@ export class VolumetricCloudSystem {
     rt.dispose();
 
     return accum;
+  }
+
+  public setHeroClearRadius(radiusKm: number): void {
+    this.material.uniforms.uHeroClearRadius.value = Math.max(0, radiusKm);
+  }
+
+  public getDetailTexture(): THREE.Data3DTexture {
+    return this.textures.detailTex;
+  }
+
+  public getLightningState(): { intensity: number; dir: THREE.Vector3 } {
+    return {
+      intensity: this.material.uniforms.uLightningIntensity.value as number,
+      dir: this.material.uniforms.uLightningDir.value as THREE.Vector3,
+    };
   }
 
   public getWindOffset(): THREE.Vector2 {
