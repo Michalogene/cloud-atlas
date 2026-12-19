@@ -12,6 +12,7 @@ import {
   LightningController,
   SKY_CLOUD_BASE_KM,
 } from './WeatherSystem';
+import { DEFAULT_SKY_RECIPE, deriveSeedParams } from '../sky/SkyRecipe';
 
 export interface VolumetricCloudQuality {
   maxSteps: number;
@@ -56,10 +57,13 @@ export class VolumetricCloudSystem {
   private readonly material: THREE.ShaderMaterial;
   private readonly windOffset = new THREE.Vector2(3.4, -2.1);
   private readonly windDelta = new THREE.Vector2(0.0, 0.0);
+  private windDirX = WIND_DIR_X;
+  private windDirZ = WIND_DIR_Z;
+  private activeSeed = -1;
   private readonly lightning = new LightningController();
 
-  constructor(renderer: THREE.WebGLRenderer, hdrEncodeScale: number) {
-    this.textures = createProceduralCloudTextures(renderer);
+  constructor(renderer: THREE.WebGLRenderer, hdrEncodeScale: number, compact = false) {
+    this.textures = createProceduralCloudTextures(renderer, compact);
     this.scene = new THREE.Scene();
 
     const geom = new THREE.BufferGeometry();
@@ -92,6 +96,12 @@ export class VolumetricCloudSystem {
         uDensity: { value: 2.8 },
         uDetail: { value: 0.5 },
         uWindOffset: { value: this.windOffset },
+        uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
+        uSeedShapeOffset: { value: new THREE.Vector3(0, 0, 0) },
+        uSeedWeatherScale: { value: 1.0 },
+        uSeedRot: { value: new THREE.Vector2(1, 0) },
+        uEquirectangular: { value: 0.0 },
+        uHdrSampleOffset: { value: 0.0 },
         uTime: { value: 0.0 },
         uFrameIndex: { value: 0 },
         uMaxSteps: { value: 64 },
@@ -103,6 +113,7 @@ export class VolumetricCloudSystem {
         uSunIntensity: { value: 3.5 },
         uSkyZenith: { value: new THREE.Vector3(0.014, 0.085, 0.44) },
         uSkyHorizon: { value: new THREE.Vector3(0.34, 0.60, 0.90) },
+        uGroundColor: { value: new THREE.Vector3(0.10, 0.20, 0.36) },
         uAmbientTop: { value: new THREE.Vector3(0.19, 0.39, 0.86) },
         uAmbientBottom: { value: new THREE.Vector3(0.064, 0.096, 0.17) },
         uTurbidity: { value: 1.2 },
@@ -115,6 +126,27 @@ export class VolumetricCloudSystem {
     this.mesh = new THREE.Mesh(geom, this.material);
     this.mesh.frustumCulled = false;
     this.scene.add(this.mesh);
+
+    this.applySeed(DEFAULT_SKY_RECIPE.seed);
+  }
+
+  /** Deterministically re-seeds weather map (<0.3 ms GPU pass), street orientation, scale & 3D noise phase */
+  public applySeed(seed: number): boolean {
+    const derived = deriveSeedParams(seed);
+    if (derived.seed === this.activeSeed) return false;
+    this.activeSeed = derived.seed;
+
+    this.textures.rebakeWeather(derived.weatherSeedVec, derived.cellMix);
+    const u = this.material.uniforms;
+    u.uSeedWeatherOffset.value.set(derived.weatherOffsetKm[0], derived.weatherOffsetKm[1]);
+    u.uSeedShapeOffset.value.set(derived.shapeOffset[0], derived.shapeOffset[1], derived.shapeOffset[2]);
+    u.uSeedWeatherScale.value = derived.weatherScaleMul;
+    u.uSeedRot.value.set(Math.cos(derived.rotAngleRad), Math.sin(derived.rotAngleRad));
+    this.windDirX = Math.cos(derived.windAngleRad);
+    this.windDirZ = Math.sin(derived.windAngleRad);
+    this.windOffset.set(0, 0);
+    this.windDelta.set(0, 0);
+    return true;
   }
 
   /** Call only when weather, sun, density, detail, or quality changes (zero per-frame overhead!). */
@@ -138,6 +170,7 @@ export class VolumetricCloudSystem {
     u.uSunIntensity.value = atm.sunIntensity;
     u.uSkyZenith.value.set(atm.skyZenith[0], atm.skyZenith[1], atm.skyZenith[2]);
     u.uSkyHorizon.value.set(atm.skyHorizon[0], atm.skyHorizon[1], atm.skyHorizon[2]);
+    u.uGroundColor.value.set(atm.groundColor[0], atm.groundColor[1], atm.groundColor[2]);
     u.uAmbientTop.value.set(atm.ambientTop[0], atm.ambientTop[1], atm.ambientTop[2]);
     u.uAmbientBottom.value.set(atm.ambientBottom[0], atm.ambientBottom[1], atm.ambientBottom[2]);
     u.uTurbidity.value = atm.turbidity;
@@ -148,8 +181,8 @@ export class VolumetricCloudSystem {
   public stepFrame(params: VolumetricCloudFrameParams): void {
     const speedKmPerSec = params.windSpeed * 0.22;
     if (speedKmPerSec > 1e-4) {
-      const dx = WIND_DIR_X * speedKmPerSec * params.dt;
-      const dz = WIND_DIR_Z * speedKmPerSec * params.dt;
+      const dx = this.windDirX * speedKmPerSec * params.dt;
+      const dz = this.windDirZ * speedKmPerSec * params.dt;
       this.windDelta.set(dx, dz);
       this.windOffset.x += dx;
       this.windOffset.y += dz;
@@ -172,9 +205,80 @@ export class VolumetricCloudSystem {
 
   public render(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera): void {
     const u = this.material.uniforms;
+    u.uEquirectangular.value = 0.0;
     u.uInvProjection.value.copy(camera.projectionMatrixInverse);
     u.uCameraWorld.value.copy(camera.matrixWorld);
     renderer.render(this.scene, camera);
+  }
+
+  /**
+   * Renders a full 360°×180° un-tonemapped linear HDR equirectangular Float32 buffer
+   * suitable for encoding directly to Radiance `.hdr` (Unity / Unreal / Blender / three.js RGBELoader).
+   */
+  public renderEquirectangularHDR(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    width: number,
+    height: number,
+    samples = 4
+  ): Float32Array {
+    const u = this.material.uniforms;
+    const prevSteps = u.uMaxSteps.value as number;
+    const prevLightSteps = u.uLightSteps.value as number;
+    const prevTarget = renderer.getRenderTarget();
+
+    // Use FloatType when EXT_color_buffer_float is available (WebGL2 standard on desktop & modern mobile)
+    const supportsFloat = renderer.extensions.has('EXT_color_buffer_float');
+    const rt = new THREE.WebGLRenderTarget(width, height, {
+      count: 2,
+      format: THREE.RGBAFormat,
+      type: supportsFloat ? THREE.FloatType : THREE.UnsignedByteType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
+
+    const accum = new Float32Array(width * height * 4);
+    const scratchFloat = supportsFloat ? new Float32Array(width * height * 4) : null;
+    const scratchByte = supportsFloat ? null : new Uint8Array(width * height * 4);
+
+    u.uEquirectangular.value = 1.0;
+    u.uMaxSteps.value = Math.max(prevSteps, 84);
+    u.uLightSteps.value = Math.max(prevLightSteps, 5);
+    u.uInvProjection.value.copy(camera.projectionMatrixInverse);
+    u.uCameraWorld.value.copy(camera.matrixWorld);
+
+    const nSamples = Math.max(1, samples);
+    const invN = 1.0 / nSamples;
+
+    for (let s = 0; s < nSamples; s++) {
+      u.uHdrSampleOffset.value = (s * 0.61803398875) % 1.0;
+      renderer.setRenderTarget(rt);
+      renderer.render(this.scene, camera);
+
+      if (supportsFloat && scratchFloat) {
+        renderer.readRenderTargetPixels(rt, 0, 0, width, height, scratchFloat);
+        for (let i = 0; i < accum.length; i++) {
+          accum[i] += scratchFloat[i] * invN;
+        }
+      } else if (scratchByte) {
+        renderer.readRenderTargetPixels(rt, 0, 0, width, height, scratchByte);
+        for (let i = 0; i < accum.length; i++) {
+          accum[i] += (scratchByte[i] / 255.0) * 5.0 * invN;
+        }
+      }
+    }
+
+    u.uEquirectangular.value = 0.0;
+    u.uHdrSampleOffset.value = 0.0;
+    u.uMaxSteps.value = prevSteps;
+    u.uLightSteps.value = prevLightSteps;
+    renderer.setRenderTarget(prevTarget);
+    rt.dispose();
+
+    return accum;
   }
 
   public getWindOffset(): THREE.Vector2 {

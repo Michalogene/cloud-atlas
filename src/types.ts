@@ -1,7 +1,7 @@
-import type { AltitudePresetId, WeatherRegime } from './weather/WeatherSystem';
+import type { AltitudePresetId, TimePresetId, WeatherRegime } from './sky/SkyRecipe';
 
 export type WeatherPresetId = 'midday' | 'golden' | 'overcast' | 'storm';
-export type { AltitudePresetId, WeatherRegime };
+export type { AltitudePresetId, TimePresetId, WeatherRegime };
 export type QualityPreset = 'fast' | 'high' | 'ultra';
 export type CameraMode = 'orbit' | 'fly';
 export type ViewMode = 'single' | 'skyscape';
@@ -60,9 +60,13 @@ export interface WeatherLook {
 
 export interface RenderParams {
   viewMode: ViewMode;
+  seed: number;                // Deterministic Skyscape cloud topology seed
   preset: WeatherPresetId;
   weatherRegime: WeatherRegime;
-  timeOfDay: number;           // 0..24 decimal hours (Skyscape solar ephemeris)
+  timeOfDay: number;           // 5.0..20.8 decimal hours (Skyscape solar ephemeris)
+  manualSun: boolean;          // True when user manually moved sun azimuth/elevation in Skyscape
+  sunDragMode: boolean;        // Touch/mouse drag moves the sun across the sky directly
+  autoFly: boolean;            // Smooth hands-free cruise forward through the clouds (mobile & desktop)
   coverage: number;            // 0..1 continuous volumetric cloud coverage
   breaks: number;              // 0..1 volumetric 3D holes / openings through cloud deck
   cloudType: number;           // 0..1 stratus <-> stratocumulus <-> cumulus

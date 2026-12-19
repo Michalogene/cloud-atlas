@@ -5,13 +5,9 @@ import * as THREE from 'three';
  * Zero React/DOM dependencies — reusable in any Three.js / WebGL2 engine.
  *
  * Generates once at boot (< 25 ms on GPU):
- *  - shapeTex (128³ RGBA8 Data3DTexture): R = Perlin-Worley billow, G/B/A = 3 Worley octaves
- *  - detailTex (64³ RGBA8 Data3DTexture): R/G/B = high-freq Worley erosion, A = turbulent Perlin wisps
- *  - weatherTex (512×512 RGBA8 WebGLRenderTarget):
- *      R = macro cloud coverage field
- *      G = organic volumetric hole/break carve field (0 at hole centers, 1 in cloud mass)
- *      B = cloud top height / relief field (sea-of-clouds rolling domes & towers)
- *      A = local cloud type / moisture variation
+ *  - Desktop: 128³ shapeTex + 64³ detailTex + 512² weatherTex (~10 MB VRAM)
+ *  - Mobile / Compact: 96³ shapeTex + 48³ detailTex + 512² weatherTex (~4.8 MB VRAM)
+ *  - Instant GPU weather map re-bake (< 0.3 ms) per seed for genuinely distinct sky formations.
  */
 
 const BAKE_VERTEX_SHADER = /* glsl */ `
@@ -264,54 +260,61 @@ precision highp float;
 in vec2 vUv;
 out vec4 fragColor;
 
+uniform vec4 uSeedVec;
+uniform float uCellMix;
+
 ${PERIODIC_NOISE_GLSL}
 
 void main() {
   vec2 uv = vUv;
+  vec2 sA = fract(uSeedVec.xy * 0.137);
+  vec2 sB = fract(uSeedVec.zw * 0.193);
+  vec2 sC = fract(vec2(uSeedVec.x + uSeedVec.z, uSeedVec.y - uSeedVec.w) * 0.113);
 
   // Periodic domain warp for organic wind-swept cloud streets & non-geometric hole silhouettes
   vec2 warp = vec2(
-    perlinFbm2D(uv + vec2(0.13, 0.41), 4.0) - 0.5,
-    perlinFbm2D(uv + vec2(0.71, 0.29), 4.0) - 0.5
+    perlinFbm2D(fract(uv + sA + vec2(0.13, 0.41)), 4.0) - 0.5,
+    perlinFbm2D(fract(uv + sB + vec2(0.71, 0.29)), 4.0) - 0.5
   );
   vec2 fineWarp = vec2(
-    perlin2D(uv + vec2(0.52, 0.18), 10.0) - 0.5,
-    perlin2D(uv + vec2(0.24, 0.83), 10.0) - 0.5
+    perlin2D(fract(uv + sC + vec2(0.52, 0.18)), 10.0) - 0.5,
+    perlin2D(fract(uv + sA + vec2(0.24, 0.83)), 10.0) - 0.5
   );
 
-  // R: Macro Coverage Field (balanced full [0..1] distribution so 25-35% coverage renders bold scattered cumulus!)
-  vec2 covUv = fract(uv + warp * 0.12);
+  // R: Macro Coverage Field (seed-varied mix of convective cells, streets, and mesoscale banks)
+  vec2 covUv = fract(uv + sA + warp * 0.13);
   float covMacro = perlinFbm2D(covUv, 5.0);
-  float covMed = perlinFbm2D(fract(uv + warp * 0.07 + vec2(0.37, 0.19)), 10.0);
-  vec2 covCell = voronoi2D(fract(uv + warp * 0.09), 7.0);
-  float cellBillow = clamp(1.0 - covCell.x * 1.12, 0.0, 1.0);
-  float coverageField = covMacro * 0.44 + covMed * 0.24 + cellBillow * 0.32;
-  coverageField = remap(coverageField, 0.24, 0.74, 0.0, 1.0);
+  float covMed = perlinFbm2D(fract(uv + sB + warp * 0.08 + vec2(0.37, 0.19)), 10.0);
+  vec2 covCell = voronoi2D(fract(uv + sC + warp * 0.09), 7.0);
+  float cellBillow = clamp(1.0 - covCell.x * 1.15, 0.0, 1.0);
+  float wCell = clamp(uCellMix, 0.18, 0.56);
+  float wMacro = (1.0 - wCell) * 0.65;
+  float wMed = (1.0 - wCell) * 0.35;
+  float coverageField = covMacro * wMacro + covMed * wMed + cellBillow * wCell;
+  coverageField = remap(coverageField, 0.22, 0.74, 0.0, 1.0);
 
   // G: Volumetric Holes / Breaks Carve Field
-  // Strongly warped organic openings at two scales so holes look like natural atmospheric clearings & canyons
-  vec2 holeUvA = fract(uv + warp * 0.14 + fineWarp * 0.048);
+  vec2 holeUvA = fract(uv + sB + warp * 0.14 + fineWarp * 0.048);
   vec2 vLarge = voronoi2D(holeUvA, 4.0);
   float largeHole = mix(1.0, clamp(vLarge.x * 1.52, 0.0, 1.0), smoothstep(0.14, 0.38, vLarge.y));
 
-  vec2 holeUvB = fract(uv + vec2(0.41, 0.67) + warp * 0.11 + fineWarp * 0.042);
+  vec2 holeUvB = fract(uv + sC + vec2(0.41, 0.67) + warp * 0.11 + fineWarp * 0.042);
   vec2 vMed = voronoi2D(holeUvB, 9.0);
   float medHole = mix(1.0, clamp(vMed.x * 1.72, 0.0, 1.0), smoothstep(0.28, 0.56, vMed.y));
 
-  // Strong coastline irregularity so holes never read as geometric ellipses
-  float edgePerturb = (perlinFbm2D(fract(uv + vec2(0.19, 0.77)), 12.0) - 0.5) * 0.28;
+  float edgePerturb = (perlinFbm2D(fract(uv + sA + vec2(0.19, 0.77)), 12.0) - 0.5) * 0.28;
   float holeField = clamp(min(largeHole, medHole * 1.04) + edgePerturb, 0.0, 1.0);
 
-  // B: Cloud Top Height / Relief (dramatic undulating domes & towering peaks when flying above!)
-  vec2 hUv = fract(uv + warp * 0.08 + vec2(0.61, 0.23));
+  // B: Cloud Top Height / Relief (dramatic undulating domes & towering peaks)
+  vec2 hUv = fract(uv + sC + warp * 0.08 + vec2(0.61, 0.23));
   float hMacro = perlinFbm2D(hUv, 6.0);
-  vec2 hCell = voronoi2D(fract(uv + warp * 0.06 + vec2(0.28, 0.54)), 11.0);
+  vec2 hCell = voronoi2D(fract(uv + sA + warp * 0.06 + vec2(0.28, 0.54)), 11.0);
   float hDome = clamp(1.0 - hCell.x * 1.08, 0.0, 1.0);
-  float heightField = hMacro * 0.52 + hDome * 0.48;
-  heightField = remap(heightField, 0.22, 0.78, 0.0, 1.0);
+  float heightField = hMacro * 0.50 + hDome * 0.50;
+  heightField = remap(heightField, 0.20, 0.78, 0.0, 1.0);
 
   // A: Local Cloud Type / Moisture modulation
-  float typeField = perlinFbm2D(fract(uv + vec2(0.83, 0.11)), 3.0);
+  float typeField = perlinFbm2D(fract(uv + sB + vec2(0.83, 0.11)), 3.0);
 
   fragColor = vec4(coverageField, holeField, heightField, typeField);
 }
@@ -321,6 +324,7 @@ export interface ProceduralCloudTextures {
   shapeTex: THREE.Data3DTexture;
   detailTex: THREE.Data3DTexture;
   weatherTex: THREE.Texture;
+  rebakeWeather: (seedVec: [number, number, number, number], cellMix: number) => void;
   dispose: () => void;
 }
 
@@ -417,10 +421,14 @@ function bake3DTextureOnGPU(
   return tex;
 }
 
-function bake2DWeatherMapOnGPU(
+function createWeatherBaker(
   renderer: THREE.WebGLRenderer,
   resolution = 512
-): THREE.WebGLRenderTarget {
+): {
+  rt: THREE.WebGLRenderTarget;
+  rebake: (seedVec: [number, number, number, number], cellMix: number) => void;
+  dispose: () => void;
+} {
   const rt = new THREE.WebGLRenderTarget(resolution, resolution, {
     format: THREE.RGBAFormat,
     type: THREE.UnsignedByteType,
@@ -442,47 +450,63 @@ function bake2DWeatherMapOnGPU(
     fragmentShader: WEATHER_2D_BAKE_FRAGMENT,
     depthTest: false,
     depthWrite: false,
+    uniforms: {
+      uSeedVec: { value: new THREE.Vector4(1.13, 2.71, 5.39, 8.97) },
+      uCellMix: { value: 0.34 },
+    },
   });
   const mesh = new THREE.Mesh(geom, mat);
   mesh.frustumCulled = false;
   scene.add(mesh);
 
-  const prevTarget = renderer.getRenderTarget();
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, cam);
-  renderer.setRenderTarget(prevTarget);
+  const rebake = (seedVec: [number, number, number, number], cellMix: number) => {
+    mat.uniforms.uSeedVec.value.set(seedVec[0], seedVec[1], seedVec[2], seedVec[3]);
+    mat.uniforms.uCellMix.value = cellMix;
+    const prevTarget = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt);
+    renderer.render(scene, cam);
+    renderer.setRenderTarget(prevTarget);
+  };
 
-  geom.dispose();
-  mat.dispose();
-  return rt;
+  rebake([1.13, 2.71, 5.39, 8.97], 0.34);
+
+  return {
+    rt,
+    rebake,
+    dispose: () => {
+      rt.dispose();
+      geom.dispose();
+      mat.dispose();
+    },
+  };
 }
 
 /**
- * Generates the full procedural 3D/2D volumetric cloud texture suite on the GPU (< 15 ms).
- * Sized specifically for GPU L2 cache residency in real 3D games:
- *  - shapeTex: 96^3 RGBA8 (3.4 MB, >= 4.8 voxels per highest Worley cell)
- *  - detailTex: 48^3 RGBA8 (0.43 MB, >= 3.0 voxels per highest Worley cell)
- *  - weatherTex: 512^2 RGBA8 (1.0 MB)
- * Total VRAM: ~4.8 MB (vs ~9+ MB), keeping L2 hit rates high even alongside full 3D game assets.
+ * Generates the procedural 3D/2D volumetric cloud texture suite on the GPU.
+ * - Desktop (`compact = false`): 128³ shape (8 MB) + 64³ detail (1 MB) + 512² weather (1 MB) ≈ 10 MB VRAM
+ * - Mobile (`compact = true`):   96³ shape (3.4 MB) + 48³ detail (0.43 MB) + 512² weather (1 MB) ≈ 4.8 MB VRAM
  */
 export function createProceduralCloudTextures(
-  renderer: THREE.WebGLRenderer
+  renderer: THREE.WebGLRenderer,
+  compact = false
 ): ProceduralCloudTextures {
-  // 128^3 packed into 16x8 grid (2048x1024, 8 MB — fits comfortably in RTX 4060 32 MB L2 cache!)
-  const shapeTex = bake3DTextureOnGPU(renderer, SHAPE_3D_BAKE_FRAGMENT, 128, 16, 8);
-  // 64^3 packed into 8x8 grid (512x512, 1 MB) for crisp Single-mode-grade cauliflower erosion
-  const detailTex = bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 64, 8, 8);
-  // 512x512 seamless weather & hole-carve map
-  const weatherRT = bake2DWeatherMapOnGPU(renderer, 512);
+  const shapeTex = compact
+    ? bake3DTextureOnGPU(renderer, SHAPE_3D_BAKE_FRAGMENT, 96, 12, 8)
+    : bake3DTextureOnGPU(renderer, SHAPE_3D_BAKE_FRAGMENT, 128, 16, 8);
+  const detailTex = compact
+    ? bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 48, 8, 6)
+    : bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 64, 8, 8);
+  const weatherBaker = createWeatherBaker(renderer, 512);
 
   return {
     shapeTex,
     detailTex,
-    weatherTex: weatherRT.texture,
+    weatherTex: weatherBaker.rt.texture,
+    rebakeWeather: weatherBaker.rebake,
     dispose: () => {
       shapeTex.dispose();
       detailTex.dispose();
-      weatherRT.dispose();
+      weatherBaker.dispose();
     },
   };
 }

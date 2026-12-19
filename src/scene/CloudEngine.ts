@@ -31,6 +31,7 @@ import {
   evaluateWeatherAtmosphere,
   evaluateWeatherTimelapse,
 } from '../weather/WeatherSystem';
+import { SkyRecipe, clamp } from '../sky/SkyRecipe';
 
 const QUALITY_CONFIG: Record<
   QualityPreset,
@@ -43,7 +44,7 @@ const QUALITY_CONFIG: Record<
     skyFullScale: number;
   }
 > = {
-  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyFullScale: 0.78 },
+  fast: { primary: 38, light: 5, rtScale: 0.58, skySteps: 40, skyLight: 3, skyFullScale: 0.72 },
   high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 68, skyLight: 4, skyFullScale: 1.0 },
   ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 92, skyLight: 5, skyFullScale: 1.0 },
 };
@@ -252,11 +253,13 @@ export class CloudEngine {
   private volumeTexture: THREE.Data3DTexture | null = null;
 
   // Game-ready continuous Skyscape volumetric weather subsystem
+  private readonly isCompactMobile: boolean;
   private readonly skyscapeSystem: VolumetricCloudSystem;
   private currentSkyAtm: DynamicAtmosphereState;
   private timelapseStormOverride: number | undefined = undefined;
   private timelapseEmitAccum = 0.0;
   private readonly onTimelapseSync?: (update: TimelapseSyncUpdate) => void;
+  private readonly onSunDrag?: (sunElevation: number, sunAzimuth: number) => void;
 
   // Post-processing passes (Temporal Reprojection + 2x2 Skyscape Reconstruct + Physical Sky Composite)
   private readonly resolveMaterial: THREE.ShaderMaterial;
@@ -314,6 +317,8 @@ export class CloudEngine {
   private draggingButton: number | null = null;
   private lastPointerX = 0;
   private lastPointerY = 0;
+  private activePointers = new Map<number, { x: number; y: number }>();
+  private lastPinchDist = 0;
 
   private rafId = 0;
   private lastTime = 0;
@@ -343,12 +348,18 @@ export class CloudEngine {
     canvas: HTMLCanvasElement,
     initialParams: RenderParams,
     onStats?: (stats: EngineStats) => void,
-    onTimelapseSync?: (update: TimelapseSyncUpdate) => void
+    onTimelapseSync?: (update: TimelapseSyncUpdate) => void,
+    onSunDrag?: (sunElevation: number, sunAzimuth: number) => void
   ) {
     this.canvas = canvas;
     this.params = { ...initialParams };
     this.onStats = onStats;
     this.onTimelapseSync = onTimelapseSync;
+    this.onSunDrag = onSunDrag;
+    this.isCompactMobile =
+      typeof window !== 'undefined' &&
+      (window.innerWidth < 768 ||
+        (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches));
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
@@ -451,10 +462,18 @@ export class CloudEngine {
     this.cloudScene.add(this.cloudMesh);
 
     // Game-ready continuous Skyscape volumetric system (GPU-baked textures < 25ms)
-    this.skyscapeSystem = new VolumetricCloudSystem(this.renderer, this.hdrEncodeScale);
+    this.skyscapeSystem = new VolumetricCloudSystem(
+      this.renderer,
+      this.hdrEncodeScale,
+      this.isCompactMobile
+    );
+    this.skyscapeSystem.applySeed(initialParams.seed);
     this.currentSkyAtm = evaluateWeatherAtmosphere({
       regime: initialParams.weatherRegime,
       timeOfDay: initialParams.timeOfDay,
+      sunElevationDeg: initialParams.sunElevation,
+      sunAzimuthDeg: initialParams.sunAzimuth,
+      manualSun: initialParams.manualSun,
       coverage: initialParams.coverage,
       breaks: initialParams.breaks,
       cloudType: initialParams.cloudType,
@@ -549,6 +568,10 @@ export class CloudEngine {
     this.compositeScene.add(this.compositeMesh);
 
     if (initialParams.viewMode === 'skyscape') {
+      this.camera.near = 0.002;
+      this.camera.far = 600.0;
+      this.camera.fov = this.skyscapeFov;
+      this.camera.updateProjectionMatrix();
       this.applySkyscapeCamera();
     } else {
       this.applySingleOrbitToCamera();
@@ -727,8 +750,94 @@ export class CloudEngine {
     this.emitStats();
   }
 
+  /** Return current Skyscape camera pose for URL sharing & recipe export */
+  public getCameraPose(): { altitudeKm: number; yawDeg: number; pitchDeg: number; fov: number } {
+    const pos = this.params.cameraMode === 'fly' ? this.flyPos : this.skyCamPos;
+    const yaw = this.params.cameraMode === 'fly' ? this.flyYaw : this.skyLookYaw;
+    const pitch = this.params.cameraMode === 'fly' ? this.flyPitch : this.skyLookPitch;
+    return {
+      altitudeKm: Number(pos.y.toFixed(2)),
+      yawDeg: Number(((yaw / DEG2RAD) % 360).toFixed(1)),
+      pitchDeg: Number((pitch / DEG2RAD).toFixed(1)),
+      fov: Math.round(this.camera.fov),
+    };
+  }
+
+  /** Apply a full SkyRecipe (camera pose + seed + atmosphere) cleanly in one call */
+  public applySkyRecipe(recipe: SkyRecipe): void {
+    this.setCameraPose(
+      [0, clamp(recipe.altitudeKm, 0.08, 12.0), 0],
+      recipe.yawDeg * DEG2RAD,
+      recipe.pitchDeg * DEG2RAD,
+      clamp(recipe.fov, 24, 74)
+    );
+    this.updateParams({
+      ...this.params,
+      viewMode: 'skyscape',
+      seed: recipe.seed,
+      weatherRegime: recipe.regime,
+      timeOfDay: recipe.timeOfDay,
+      sunElevation: recipe.sunElevation,
+      sunAzimuth: recipe.sunAzimuth,
+      manualSun: recipe.manualSun,
+      coverage: recipe.coverage,
+      breaks: recipe.breaks,
+      cloudType: recipe.cloudType,
+      density: recipe.density,
+      detail: recipe.detail,
+      windSpeed: recipe.windSpeed,
+      timelapsePlaying: false,
+    });
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.canvas;
+  }
+
+  public getStatsSnapshot(): EngineStats {
+    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+    return {
+      fps: this.currentFps,
+      gpuMs: this.currentGpuMs,
+      cpuMs: this.currentCpuMs,
+      resolution: this.activeResolution,
+      renderWidth: this.tmpDrawSize.x,
+      renderHeight: this.tmpDrawSize.y,
+      altitudeKm: Math.max(0, this.camera.position.y),
+      loading: this.isLoading,
+      error: this.lastError,
+    };
+  }
+
+  /** Synchronously renders converged frames so PNG capture works cleanly without preserveDrawingBuffer */
+  public renderConvergedFrames(count = 6): void {
+    const steps = Math.max(1, Math.min(24, count));
+    for (let i = 0; i < steps; i++) {
+      this.renderFrameInternal(0.0);
+    }
+  }
+
+  /** Renders a true un-tonemapped 360°×180° Linear HDR Float32 equirectangular image for .hdr export */
+  public captureEquirectangularHDR(
+    width = 2048,
+    height = 1024,
+    samples = 4
+  ): Float32Array {
+    this.camera.updateMatrixWorld();
+    this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    this.syncUniforms();
+    return this.skyscapeSystem.renderEquirectangularHDR(
+      this.renderer,
+      this.camera,
+      width,
+      height,
+      samples
+    );
+  }
+
   public updateParams(next: RenderParams): void {
     const prev = this.params;
+    const seedChanged = prev.seed !== next.seed;
     const regimeChanged = prev.weatherRegime !== next.weatherRegime;
     const manualTimelapseScrub =
       !next.timelapsePlaying && Math.abs(prev.timelapseProgress - next.timelapseProgress) > 1e-4;
@@ -737,20 +846,20 @@ export class CloudEngine {
       this.timelapseStormOverride = undefined;
     } else if (manualTimelapseScrub) {
       this.timelapseStormOverride = evaluateWeatherTimelapse(next.timelapseProgress).storminess;
-    } else if (!next.timelapsePlaying && prev.timelapsePlaying) {
-      // Keep current storminess smoothly until user picks a new regime
     }
 
     const visualChanged =
+      seedChanged ||
       prev.viewMode !== next.viewMode ||
       prev.preset !== next.preset ||
+      prev.manualSun !== next.manualSun ||
       regimeChanged ||
       Math.abs(prev.timeOfDay - next.timeOfDay) > 0.01 ||
       Math.abs(prev.coverage - next.coverage) > 0.004 ||
       Math.abs(prev.breaks - next.breaks) > 0.004 ||
       Math.abs(prev.cloudType - next.cloudType) > 0.004 ||
-      prev.sunElevation !== next.sunElevation ||
-      prev.sunAzimuth !== next.sunAzimuth ||
+      Math.abs(prev.sunElevation - next.sunElevation) > 0.05 ||
+      Math.abs(prev.sunAzimuth - next.sunAzimuth) > 0.05 ||
       prev.density !== next.density ||
       prev.detail !== next.detail ||
       prev.detailFreq !== next.detailFreq ||
@@ -761,6 +870,11 @@ export class CloudEngine {
     const prevQuality = prev.quality;
     const prevMode = prev.cameraMode;
     this.params = { ...next };
+
+    if (seedChanged) {
+      this.skyscapeSystem.applySeed(next.seed);
+      this.historyValid = false;
+    }
 
     if (prevViewMode !== next.viewMode) {
       this.historyValid = false;
@@ -885,6 +999,9 @@ export class CloudEngine {
         {
           regime: this.params.weatherRegime,
           timeOfDay: this.params.timeOfDay,
+          sunElevationDeg: this.params.sunElevation,
+          sunAzimuthDeg: this.params.sunAzimuth,
+          manualSun: this.params.manualSun,
           coverage: this.params.coverage,
           breaks: this.params.breaks,
           cloudType: this.params.cloudType,
@@ -1131,6 +1248,12 @@ export class CloudEngine {
         if (this.params.turntable && this.draggingButton === null) {
           this.skyLookYawGoal += 0.085 * dt;
         }
+        // Smooth 1-tap Cloud Cruise (works on phone & desktop without needing keyboard!)
+        if (this.params.autoFly) {
+          this.camera.getWorldDirection(this.tmpForward);
+          this.skyCamPosGoal.addScaledVector(this.tmpForward, 0.72 * dt);
+          this.skyCamPosGoal.y = THREE.MathUtils.clamp(this.skyCamPosGoal.y, 0.25, 11.5);
+        }
         this.skyCamPos.lerp(this.skyCamPosGoal, damp);
         this.skyLookYaw += (this.skyLookYawGoal - this.skyLookYaw) * damp;
         this.skyLookPitch += (this.skyLookPitchGoal - this.skyLookPitch) * damp;
@@ -1163,7 +1286,7 @@ export class CloudEngine {
       this.tmpRight.crossVectors(this.tmpForward, this.tmpUp).normalize();
       this.tmpMove.set(0, 0, 0);
 
-      if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) this.tmpMove.add(this.tmpForward);
+      if (this.keys.has('KeyW') || this.keys.has('ArrowUp') || this.params.autoFly) this.tmpMove.add(this.tmpForward);
       if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) this.tmpMove.sub(this.tmpForward);
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) this.tmpMove.add(this.tmpRight);
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) this.tmpMove.sub(this.tmpRight);
@@ -1190,6 +1313,13 @@ export class CloudEngine {
 
     this.camera.updateMatrixWorld();
     this.camera.matrixWorldInverse.copy(this.camera.matrixWorld).invert();
+    this.renderFrameInternal(dt);
+
+    const cpuElapsed = performance.now() - cpuStart;
+    this.currentCpuMs = this.currentCpuMs * 0.9 + cpuElapsed * 0.1;
+  };
+
+  private renderFrameInternal(dt: number): void {
     this.advanceDynamicWeather(dt);
 
     let motionFactor = 0.0;
@@ -1201,14 +1331,16 @@ export class CloudEngine {
       const camMotion = Math.min(1.0, posDelta * posWeight + rotAngle * 14.0);
       motionFactor = Math.min(1.0, Math.max(camMotion, this.paramMotion));
     }
-    this.paramMotion *= Math.exp(-14.0 * dt);
+    this.paramMotion *= Math.exp(-14.0 * Math.max(dt, 0.016));
     if (this.paramMotion < 0.01) this.paramMotion = 0.0;
 
     const readIdx = this.historyIdx;
     const writeIdx = 1 - this.historyIdx;
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    this.pollGpuTimer(gl);
-    this.beginGpuTimer(gl);
+    if (dt > 0) {
+      this.pollGpuTimer(gl);
+      this.beginGpuTimer(gl);
+    }
 
     if (this.params.viewMode === 'skyscape') {
       // Pass 1 (Skyscape): Quarter-resolution 2x2 Bayer interleaved volumetric raymarch (4x fewer rays!)
@@ -1274,17 +1406,20 @@ export class CloudEngine {
       this.renderer.render(this.compositeScene, this.camera);
     }
 
-    this.endGpuTimer(gl);
+    if (dt > 0) {
+      this.endGpuTimer(gl);
+    }
 
     this.historyIdx = writeIdx;
     this.historyValid = true;
     this.prevViewProj.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
     this.prevCamPos.copy(this.camera.position);
     this.prevCamQuat.copy(this.camera.quaternion);
-
-    const cpuElapsed = performance.now() - cpuStart;
-    this.currentCpuMs = this.currentCpuMs * 0.9 + cpuElapsed * 0.1;
-  };
+    if (dt === 0) {
+      this.skyFrameCounter = (this.skyFrameCounter + 1) & 63;
+      this.frameIndex = (this.frameIndex + 1) & 15;
+    }
+  }
 
   private emitStats(): void {
     if (!this.onStats) return;
@@ -1306,7 +1441,8 @@ export class CloudEngine {
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const maxDpr = this.isCompactMobile ? 1.35 : 2.0;
+    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
     this.renderer.setPixelRatio(dpr * this.params.resolutionScale);
     this.renderer.setSize(width, height, false);
 
@@ -1346,19 +1482,67 @@ export class CloudEngine {
   };
 
   private onPointerDown = (e: PointerEvent): void => {
-    if (e.button !== 0 && e.button !== 2) return;
-    this.draggingButton = e.button;
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 2) return;
+    this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.activePointers.size === 2) {
+      const pts = Array.from(this.activePointers.values());
+      this.lastPinchDist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+    }
+    this.draggingButton = e.pointerType === 'mouse' ? e.button : 0;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
     this.canvas.setPointerCapture(e.pointerId);
   };
 
   private onPointerMove = (e: PointerEvent): void => {
+    if (this.activePointers.has(e.pointerId)) {
+      this.activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    // 2-finger touch pinch -> smooth altitude climb/descend & FOV glide in Skyscape
+    if (this.activePointers.size === 2 && this.params.viewMode === 'skyscape') {
+      const pts = Array.from(this.activePointers.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (this.lastPinchDist > 1) {
+        const delta = dist - this.lastPinchDist;
+        this.skyCamPosGoal.y = THREE.MathUtils.clamp(
+          this.skyCamPosGoal.y + delta * 0.012,
+          0.12,
+          10.0
+        );
+      }
+      this.lastPinchDist = dist;
+      return;
+    }
+
     if (this.draggingButton === null) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
+
+    // Direct Sun Drag mode (or Alt + Drag on desktop): move the sun live across the sky!
+    if (
+      this.params.viewMode === 'skyscape' &&
+      (this.params.sunDragMode || e.altKey) &&
+      this.draggingButton === 0
+    ) {
+      const curEl = this.params.manualSun
+        ? this.params.sunElevation
+        : this.currentSkyAtm.sunElevationDeg;
+      const curAz = this.params.manualSun
+        ? this.params.sunAzimuth
+        : this.currentSkyAtm.sunAzimuthDeg;
+      const nextEl = THREE.MathUtils.clamp(curEl - dy * 0.24, -6, 80);
+      const nextAz = (((curAz + dx * 0.35) % 360) + 360) % 360;
+      this.params.manualSun = true;
+      this.params.sunElevation = nextEl;
+      this.params.sunAzimuth = nextAz;
+      this.paramMotion = 1.0;
+      this.syncUniforms();
+      this.onSunDrag?.(nextEl, nextAz);
+      return;
+    }
 
     if (this.params.cameraMode === 'orbit') {
       if (this.params.viewMode === 'skyscape') {
@@ -1404,7 +1588,11 @@ export class CloudEngine {
   };
 
   private onPointerUp = (e: PointerEvent): void => {
-    if (this.draggingButton !== null) {
+    this.activePointers.delete(e.pointerId);
+    if (this.activePointers.size < 2) {
+      this.lastPinchDist = 0;
+    }
+    if (this.activePointers.size === 0 && this.draggingButton !== null) {
       this.draggingButton = null;
       if (this.canvas.hasPointerCapture(e.pointerId)) {
         this.canvas.releasePointerCapture(e.pointerId);
