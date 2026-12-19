@@ -187,16 +187,16 @@ float organicCirrus(vec2 skyPlane) {
 
 vec3 computeSkyHDR(vec3 rd) {
   float sunY = uSunDir.y;
-  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.26, sunY), 0.0, 1.0);
-  float duskFactor = clamp(smoothstep(-0.10, 0.01, sunY) * (1.0 - smoothstep(0.04, 0.18, sunY)), 0.0, 1.0);
-  float twilightFactor = clamp(1.0 - smoothstep(-0.14, 0.02, sunY), 0.0, 1.0);
+  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.22, sunY), 0.0, 1.0);
+  float duskFactor = clamp(smoothstep(-0.08, 0.005, sunY) * (1.0 - smoothstep(0.025, 0.095, sunY)), 0.0, 1.0);
+  float twilightFactor = clamp(1.0 - smoothstep(-0.13, 0.01, sunY), 0.0, 1.0);
 
-  vec3 zenith = mix(uSkyZenith, uSkyZenith * vec3(0.72, 0.56, 1.04), sunsetFactor * (1.0 - uOvercast));
-  vec3 horizon = mix(uSkyHorizon, vec3(1.38, 0.36, 0.14), sunsetFactor * 0.85 * (1.0 - uOvercast));
-  horizon = mix(horizon, vec3(1.48, 0.29, 0.18), duskFactor * 0.55 * (1.0 - uOvercast));
+  vec3 zenith = mix(uSkyZenith, uSkyZenith * vec3(0.68, 0.64, 1.02), sunsetFactor * (1.0 - uOvercast));
+  vec3 horizon = mix(uSkyHorizon, vec3(1.18, 0.34, 0.11), sunsetFactor * 0.55 * (1.0 - uOvercast));
+  horizon = mix(horizon, vec3(1.32, 0.26, 0.11), duskFactor * 0.48 * (1.0 - uOvercast));
 
-  zenith = mix(zenith, vec3(0.008, 0.015, 0.052), twilightFactor * 0.82);
-  horizon = mix(horizon, vec3(0.055, 0.072, 0.145), twilightFactor * 0.82);
+  zenith = mix(zenith, vec3(0.006, 0.013, 0.048), twilightFactor * 0.80);
+  horizon = mix(horizon, vec3(0.045, 0.062, 0.135), twilightFactor * 0.80);
 
   float cosSun = dot(rd, uSunDir);
   // Physical altitude-aware curved Earth horizon dip in Skyscape (1 unit = 1 km, R = 6371 km)
@@ -207,18 +207,18 @@ vec3 computeSkyHDR(vec3 rd) {
   float y = max(elevAboveHorizon, 0.0);
 
   float antiSolar = clamp(0.5 - 0.5 * cosSun, 0.0, 1.0);
-  vec3 richZenith = mix(zenith * 1.14, zenith * vec3(0.68, 0.78, 1.10), antiSolar * (1.0 - uOvercast * 0.7));
+  vec3 richZenith = mix(zenith * 1.12, zenith * vec3(0.66, 0.78, 1.12), antiSolar * (1.0 - uOvercast * 0.7));
 
   float airmass = 1.0 - exp(-0.18 / (y + 0.055));
-  float midCurve = pow(clamp(1.0 - y, 0.0, 1.0), mix(2.30, 1.65, uOvercast));
+  float midCurve = pow(clamp(1.0 - y, 0.0, 1.0), mix(2.35, 1.65, uOvercast));
 
-  vec3 midSky = mix(richZenith, horizon, 0.44);
+  vec3 midSky = mix(richZenith, horizon, 0.42);
   vec3 sky = mix(richZenith, midSky, midCurve);
-  sky = mix(sky, horizon, pow(airmass, 1.35));
+  sky = mix(sky, horizon, pow(airmass, 1.38));
 
-  // Belt of Venus rose-violet anti-solar twilight band at dusk/dawn
-  float beltBand = exp(-pow((y - 0.095) * 9.5, 2.0)) * duskFactor * (1.0 - uOvercast * 0.85);
-  sky += vec3(0.36, 0.14, 0.28) * beltBand * (0.45 + 0.55 * antiSolar);
+  // Subtle Belt of Venus rose-violet anti-solar twilight glow strictly at true dusk/dawn (< 5 deg)
+  float beltBand = exp(-pow((y - 0.075) * 12.0, 2.0)) * duskFactor * (1.0 - uOvercast * 0.85);
+  sky += vec3(0.24, 0.08, 0.19) * beltBand * antiSolar;
 
   vec3 sunTint = mix(uSunColor, vec3(1.0, 0.36, 0.12), sunsetFactor * 0.78 * (1.0 - uOvercast));
   float sunVis = (1.0 - uOvercast * 0.85) * smoothstep(-0.09, 0.02, sunY);

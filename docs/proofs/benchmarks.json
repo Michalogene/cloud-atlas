@@ -1,0 +1,77 @@
+{
+  "capturedAt": "2026-12-19T10:27:36.748Z",
+  "benchmarks": {
+    "desktopHigh1280x720": {
+      "fps": 144,
+      "gpuMs": 2.473444263681708,
+      "cpuMs": 0.40857896651723496,
+      "resolution": [
+        256,
+        240,
+        192
+      ],
+      "renderWidth": 1280,
+      "renderHeight": 720,
+      "altitudeKm": 0.42,
+      "loading": false,
+      "error": null
+    },
+    "desktopFast1280x720": {
+      "fps": 144,
+      "gpuMs": 2.6533756940092226,
+      "cpuMs": 0.4548993478558117,
+      "resolution": [
+        256,
+        240,
+        192
+      ],
+      "renderWidth": 1280,
+      "renderHeight": 720,
+      "altitudeKm": 0.42,
+      "loading": false,
+      "error": null
+    },
+    "mobileFast390x844": {
+      "fps": 144,
+      "gpuMs": 1.7434815255208045,
+      "cpuMs": 0.18137479623077776,
+      "resolution": [
+        256,
+        240,
+        192
+      ],
+      "renderWidth": 390,
+      "renderHeight": 844,
+      "altitudeKm": 0.42,
+      "loading": false,
+      "error": null
+    }
+  },
+  "hdri": {
+    "path": "sky-exports\\sample_golden_2k.hdr",
+    "bytes": 2878039,
+    "width": 2048,
+    "height": 1024,
+    "peakLuminance": 4.78,
+    "rgbeLoaderVerified": true
+  },
+  "proofs": {
+    "cumulus": {
+      "path": "C:\\Workspace\\Antigravity\\Atlas nuages collab\\docs\\proofs\\01_cumulus_flat_base.png",
+      "bytes": 704573
+    },
+    "sunEdge": {
+      "path": "C:\\Workspace\\Antigravity\\Atlas nuages collab\\docs\\proofs\\02_sun_piercing_edge.png",
+      "bytes": 749414
+    },
+    "dusk": {
+      "path": "C:\\Workspace\\Antigravity\\Atlas nuages collab\\docs\\proofs\\03_dusk_crepuscule.png",
+      "bytes": 632530
+    }
+  },
+  "demoGif": {
+    "path": "docs\\demo.gif",
+    "bytes": 3504712,
+    "sizeMB": 3.34
+  }
+}

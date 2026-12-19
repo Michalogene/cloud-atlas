@@ -44,7 +44,7 @@ const QUALITY_CONFIG: Record<
     skyFullScale: number;
   }
 > = {
-  fast: { primary: 38, light: 5, rtScale: 0.58, skySteps: 40, skyLight: 3, skyFullScale: 0.72 },
+  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyFullScale: 0.78 },
   high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 68, skyLight: 4, skyFullScale: 1.0 },
   ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 92, skyLight: 5, skyFullScale: 1.0 },
 };
@@ -809,10 +809,13 @@ export class CloudEngine {
     };
   }
 
-  /** Synchronously renders converged frames so PNG capture works cleanly without preserveDrawingBuffer */
-  public renderConvergedFrames(count = 6): void {
-    const steps = Math.max(1, Math.min(24, count));
+  /** Synchronously renders converged frames so PNG capture is silky-smooth & noise-free */
+  public renderConvergedFrames(count = 16): void {
+    const steps = Math.max(1, Math.min(32, count));
+    this.paramMotion = 0.0;
+    this.historyValid = false;
     for (let i = 0; i < steps; i++) {
+      this.paramMotion = 0.0;
       this.renderFrameInternal(0.0);
     }
   }

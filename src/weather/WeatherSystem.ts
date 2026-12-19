@@ -277,7 +277,7 @@ export function evaluateWeatherAtmosphere(
   const dayPhase = ((wrapped - 6.0) / 13.0) * Math.PI;
   const rawSin = Math.sin(dayPhase);
   const ephemElev = rawSin >= 0 ? rawSin * 56.0 : rawSin * 26.0;
-  const ephemAz = 92.0 + clamp01((wrapped - 5.5) / 14.5) * 142.0;
+  const ephemAz = 142.0 + clamp01((wrapped - 5.5) / 14.5) * 58.0;
 
   const sunElevationDeg =
     input.manualSun && input.sunElevationDeg !== undefined ? input.sunElevationDeg : ephemElev;
@@ -286,12 +286,12 @@ export function evaluateWeatherAtmosphere(
 
   const dayFactor = smoothstep(-2.0, 18.0, sunElevationDeg);
   const highNoon = smoothstep(14.0, 42.0, sunElevationDeg);
-  // Golden hour peaks around 6°..14°, Dusk peaks sharply around -1.5°..5°, Blue Hour below -1°
+  // Golden hour peaks around 6°..15°, Dusk peaks sharply around -1.5°..4.5°, Blue Hour below -1°
   const goldenFactor =
-    smoothstep(-2.5, 6.5, sunElevationDeg) * (1.0 - smoothstep(11.0, 26.0, sunElevationDeg));
+    smoothstep(-1.5, 7.0, sunElevationDeg) * (1.0 - smoothstep(12.0, 26.0, sunElevationDeg));
   const duskFactor =
-    smoothstep(-5.5, 0.5, sunElevationDeg) * (1.0 - smoothstep(2.5, 11.0, sunElevationDeg));
-  const nightFactor = 1.0 - smoothstep(-7.5, -0.2, sunElevationDeg);
+    smoothstep(-5.0, 0.5, sunElevationDeg) * (1.0 - smoothstep(2.5, 7.5, sunElevationDeg));
+  const nightFactor = 1.0 - smoothstep(-7.5, -0.4, sunElevationDeg);
 
   // Holes let blue sky & direct sunlight shine through, so overcast atmospheric damping scales down with breaks —
   // except above 89%..97% coverage where holes seal completely into a true 100% solid overcast ceiling!
@@ -304,33 +304,33 @@ export function evaluateWeatherAtmosphere(
     effectiveStorminess * 0.42 + smoothstep(0.56, 0.96, closedDeck) * 0.86 + smoothstep(0.92, 1.0, cov) * 0.14
   );
 
-  // Clear-sky physical HDR palette calibrated for ACES Filmic (clean cobalt day -> warm gold -> vivid coral-indigo dusk -> velvet blue hour)
-  let skyZenith: [number, number, number] = lerp3([0.015, 0.068, 0.30], [0.012, 0.090, 0.48], highNoon);
-  skyZenith = lerp3(skyZenith, [0.016, 0.036, 0.195], goldenFactor * 0.82);
-  skyZenith = lerp3(skyZenith, [0.018, 0.022, 0.138], duskFactor * 0.88);
-  skyZenith = lerp3(skyZenith, [0.005, 0.011, 0.044], nightFactor * 0.92);
+  // Clear-sky physical HDR palette calibrated for ACES Filmic (deep cobalt -> rich gold -> dramatic amber-indigo dusk -> velvet blue hour)
+  let skyZenith: [number, number, number] = lerp3([0.014, 0.064, 0.29], [0.012, 0.088, 0.46], highNoon);
+  skyZenith = lerp3(skyZenith, [0.012, 0.034, 0.185], goldenFactor * 0.85);
+  skyZenith = lerp3(skyZenith, [0.010, 0.018, 0.115], duskFactor * 0.90);
+  skyZenith = lerp3(skyZenith, [0.004, 0.010, 0.042], nightFactor * 0.92);
 
-  let skyHorizon: [number, number, number] = lerp3([0.40, 0.60, 0.88], [0.34, 0.62, 0.92], highNoon);
-  skyHorizon = lerp3(skyHorizon, [1.34, 0.46, 0.14], goldenFactor * 0.88);
-  skyHorizon = lerp3(skyHorizon, [1.46, 0.31, 0.16], duskFactor * 0.92);
-  skyHorizon = lerp3(skyHorizon, [0.055, 0.072, 0.165], nightFactor * 0.88);
+  let skyHorizon: [number, number, number] = lerp3([0.38, 0.58, 0.86], [0.34, 0.62, 0.92], highNoon);
+  skyHorizon = lerp3(skyHorizon, [1.08, 0.44, 0.14], goldenFactor * 0.84);
+  skyHorizon = lerp3(skyHorizon, [1.22, 0.28, 0.10], duskFactor * 0.90);
+  skyHorizon = lerp3(skyHorizon, [0.042, 0.062, 0.145], nightFactor * 0.88);
 
   let sunColor: [number, number, number] = lerp3([1.0, 0.80, 0.56], [1.0, 0.96, 0.88], highNoon);
-  sunColor = lerp3(sunColor, [1.0, 0.52, 0.17], goldenFactor * 0.90);
-  sunColor = lerp3(sunColor, [1.0, 0.30, 0.11], duskFactor * 0.94);
+  sunColor = lerp3(sunColor, [1.0, 0.54, 0.18], goldenFactor * 0.90);
+  sunColor = lerp3(sunColor, [1.0, 0.30, 0.09], duskFactor * 0.95);
   sunColor = lerp3(sunColor, [0.46, 0.58, 0.86], nightFactor * 0.88);
 
-  // Keep twilight top ambient crisp cool indigo-blue (prevents muddy brown/taupe cloud shadows at dusk!)
+  // Keep twilight top ambient crisp cool cobalt-indigo so cloud shadows contrast vividly against warm sunlit rims
   let ambientTop: [number, number, number] = lerp3([0.17, 0.31, 0.66], [0.20, 0.42, 0.90], highNoon);
-  ambientTop = lerp3(ambientTop, [0.14, 0.22, 0.54], goldenFactor * 0.78);
-  ambientTop = lerp3(ambientTop, [0.10, 0.14, 0.42], duskFactor * 0.86);
-  ambientTop = lerp3(ambientTop, [0.032, 0.052, 0.135], nightFactor * 0.88);
+  ambientTop = lerp3(ambientTop, [0.13, 0.22, 0.52], goldenFactor * 0.80);
+  ambientTop = lerp3(ambientTop, [0.085, 0.135, 0.38], duskFactor * 0.88);
+  ambientTop = lerp3(ambientTop, [0.028, 0.048, 0.125], nightFactor * 0.88);
 
-  // Warm rose-coral horizon bounce under cloud bellies at dusk vs crisp cool blue-grey at midday
-  let ambientBottom: [number, number, number] = lerp3([0.070, 0.090, 0.145], [0.062, 0.096, 0.172], highNoon);
-  ambientBottom = lerp3(ambientBottom, [0.165, 0.088, 0.072], goldenFactor * 0.82);
-  ambientBottom = lerp3(ambientBottom, [0.21, 0.078, 0.088], duskFactor * 0.88);
-  ambientBottom = lerp3(ambientBottom, [0.020, 0.026, 0.056], nightFactor * 0.90);
+  // Subtle warm coral-amber horizon bounce under cloud bellies at golden/dusk
+  let ambientBottom: [number, number, number] = lerp3([0.068, 0.088, 0.142], [0.060, 0.094, 0.170], highNoon);
+  ambientBottom = lerp3(ambientBottom, [0.145, 0.082, 0.068], goldenFactor * 0.80);
+  ambientBottom = lerp3(ambientBottom, [0.185, 0.072, 0.068], duskFactor * 0.86);
+  ambientBottom = lerp3(ambientBottom, [0.018, 0.024, 0.052], nightFactor * 0.90);
 
   let groundColor: [number, number, number] = lerp3([0.09, 0.14, 0.24], [0.10, 0.20, 0.36], dayFactor);
   groundColor = lerp3(groundColor, [0.20, 0.12, 0.11], goldenFactor * 0.70);

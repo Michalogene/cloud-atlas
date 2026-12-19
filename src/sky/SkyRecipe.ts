@@ -41,8 +41,8 @@ export const TIME_PRESETS: Record<TimePresetId, TimePreset> = {
     label: 'Dawn',
     shortLabel: 'Dawn',
     timeOfDay: 6.22,
-    sunElevation: 4.2,
-    sunAzimuth: 98,
+    sunElevation: 4.5,
+    sunAzimuth: 146,
   },
   morning: {
     id: 'morning',
@@ -50,7 +50,7 @@ export const TIME_PRESETS: Record<TimePresetId, TimePreset> = {
     shortLabel: 'Morning',
     timeOfDay: 9.25,
     sunElevation: 31.0,
-    sunAzimuth: 122,
+    sunAzimuth: 158,
   },
   midday: {
     id: 'midday',
@@ -58,7 +58,7 @@ export const TIME_PRESETS: Record<TimePresetId, TimePreset> = {
     shortLabel: 'Midday',
     timeOfDay: 12.6,
     sunElevation: 54.0,
-    sunAzimuth: 158,
+    sunAzimuth: 172,
   },
   golden: {
     id: 'golden',
@@ -66,23 +66,23 @@ export const TIME_PRESETS: Record<TimePresetId, TimePreset> = {
     shortLabel: 'Golden',
     timeOfDay: 17.65,
     sunElevation: 10.5,
-    sunAzimuth: 208,
+    sunAzimuth: 188,
   },
   dusk: {
     id: 'dusk',
     label: 'Dusk',
     shortLabel: 'Dusk',
-    timeOfDay: 18.88,
-    sunElevation: 1.6,
-    sunAzimuth: 222,
+    timeOfDay: 18.85,
+    sunElevation: 2.0,
+    sunAzimuth: 194,
   },
   bluehour: {
     id: 'bluehour',
     label: 'Blue Hour',
     shortLabel: 'Blue Hr',
-    timeOfDay: 19.52,
-    sunElevation: -3.4,
-    sunAzimuth: 230,
+    timeOfDay: 19.48,
+    sunElevation: -3.0,
+    sunAzimuth: 198,
   },
 };
 
@@ -99,17 +99,17 @@ export const DEFAULT_SKY_RECIPE: SkyRecipe = {
   seed: 42017,
   timeOfDay: 15.8,
   sunElevation: 26.5,
-  sunAzimuth: 184,
+  sunAzimuth: 182,
   manualSun: false,
   regime: 'fair',
   coverage: 0.46,
   breaks: 0.24,
   cloudType: 0.88,
   density: 2.85,
-  detail: 0.68,
+  detail: 0.64,
   windSpeed: 0.65,
   altitudeKm: 0.42,
-  yawDeg: -14,
+  yawDeg: 6,
   pitchDeg: 13,
   fov: 60,
 };
@@ -196,7 +196,8 @@ export function computeSolarAngles(timeOfDay: number): {
   const rawSin = Math.sin(dayPhase);
   const sunElevation = rawSin >= 0 ? rawSin * 56.0 : rawSin * 26.0;
   const t = clamp((wrapped - 5.5) / 14.5, 0, 1);
-  const sunAzimuth = 92.0 + t * 142.0;
+  // Sweeps cleanly across the forward sky hemisphere (142° -> 200°) so sunrise/golden/dusk stay framed!
+  const sunAzimuth = 142.0 + t * 58.0;
   return { sunElevation, sunAzimuth };
 }
 

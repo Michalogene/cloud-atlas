@@ -298,10 +298,10 @@ float sampleCloudDensityFromWeather(
       outDetFbm = mix(detFbm, detFbm * 0.60 + microFbm * 0.40, microW);
     }
 
-    // Crisp, firm convective cumulus boundary (sharper edges, solid opaque cores)
-    shapeDensity = smoothstep(0.042, 0.21, carved) * mix(0.86, 1.0, carved);
+    // Crisp, firm convective cumulus boundary (sharper edges, zero horizontal step-slicing!)
+    shapeDensity = smoothstep(0.032, 0.23, carved) * mix(0.85, 1.0, carved);
   } else {
-    shapeDensity = smoothstep(0.038, 0.24, shapeDensity) * mix(0.84, 1.0, shapeDensity);
+    shapeDensity = smoothstep(0.030, 0.25, shapeDensity) * mix(0.83, 1.0, shapeDensity);
   }
 
   float verticalMass = mix(0.92, 1.16, smoothstep(0.04, 0.58, hRel));
@@ -380,15 +380,15 @@ float dualLobePhase(float cosTheta, float eccScale) {
 // Exact horizon-matched atmospheric sky color (with optional crisp sun disc for 360 HDRI output)
 vec3 computeAerialSkyHDR(vec3 rd, float camAlt, bool includeSunAndGround) {
   float sunY = uSunDir.y;
-  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.26, sunY), 0.0, 1.0);
-  float duskFactor = clamp(smoothstep(-0.10, 0.01, sunY) * (1.0 - smoothstep(0.04, 0.18, sunY)), 0.0, 1.0);
-  float twilightFactor = clamp(1.0 - smoothstep(-0.14, 0.02, sunY), 0.0, 1.0);
+  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.22, sunY), 0.0, 1.0);
+  float duskFactor = clamp(smoothstep(-0.08, 0.005, sunY) * (1.0 - smoothstep(0.025, 0.095, sunY)), 0.0, 1.0);
+  float twilightFactor = clamp(1.0 - smoothstep(-0.13, 0.01, sunY), 0.0, 1.0);
 
-  vec3 zenith = mix(uSkyZenith, uSkyZenith * vec3(0.72, 0.56, 1.04), sunsetFactor * (1.0 - uOvercast));
-  vec3 horizon = mix(uSkyHorizon, vec3(1.38, 0.36, 0.14), sunsetFactor * 0.85 * (1.0 - uOvercast));
-  horizon = mix(horizon, vec3(1.48, 0.29, 0.18), duskFactor * 0.55 * (1.0 - uOvercast));
-  zenith = mix(zenith, vec3(0.008, 0.015, 0.052), twilightFactor * 0.82);
-  horizon = mix(horizon, vec3(0.055, 0.072, 0.145), twilightFactor * 0.82);
+  vec3 zenith = mix(uSkyZenith, uSkyZenith * vec3(0.68, 0.64, 1.02), sunsetFactor * (1.0 - uOvercast));
+  vec3 horizon = mix(uSkyHorizon, vec3(1.18, 0.34, 0.11), sunsetFactor * 0.55 * (1.0 - uOvercast));
+  horizon = mix(horizon, vec3(1.32, 0.26, 0.11), duskFactor * 0.48 * (1.0 - uOvercast));
+  zenith = mix(zenith, vec3(0.006, 0.013, 0.048), twilightFactor * 0.80);
+  horizon = mix(horizon, vec3(0.045, 0.062, 0.135), twilightFactor * 0.80);
 
   float cosSun = dot(rd, uSunDir);
   float horizonRef = -sqrt(max(0.0, 2.0 * EARTH_R * camAlt + camAlt * camAlt)) / (EARTH_R + camAlt);
@@ -396,18 +396,18 @@ vec3 computeAerialSkyHDR(vec3 rd, float camAlt, bool includeSunAndGround) {
   float y = max(elevAboveHorizon, 0.0);
 
   float antiSolar = clamp(0.5 - 0.5 * cosSun, 0.0, 1.0);
-  vec3 richZenith = mix(zenith * 1.14, zenith * vec3(0.68, 0.78, 1.10), antiSolar * (1.0 - uOvercast * 0.7));
+  vec3 richZenith = mix(zenith * 1.12, zenith * vec3(0.66, 0.78, 1.12), antiSolar * (1.0 - uOvercast * 0.7));
 
   float airmass = 1.0 - exp(-0.18 / (y + 0.055));
-  float midCurve = pow(clamp(1.0 - y, 0.0, 1.0), mix(2.30, 1.65, uOvercast));
+  float midCurve = pow(clamp(1.0 - y, 0.0, 1.0), mix(2.35, 1.65, uOvercast));
 
-  vec3 midSky = mix(richZenith, horizon, 0.44);
+  vec3 midSky = mix(richZenith, horizon, 0.42);
   vec3 sky = mix(richZenith, midSky, midCurve);
-  sky = mix(sky, horizon, pow(airmass, 1.35));
+  sky = mix(sky, horizon, pow(airmass, 1.38));
 
-  // Belt of Venus rose-violet anti-solar twilight band at dusk/dawn
-  float beltBand = exp(-pow((y - 0.095) * 9.5, 2.0)) * duskFactor * (1.0 - uOvercast * 0.85);
-  sky += vec3(0.36, 0.14, 0.28) * beltBand * (0.45 + 0.55 * antiSolar);
+  // Subtle Belt of Venus rose-violet anti-solar twilight glow strictly at true dusk/dawn (< 5 deg)
+  float beltBand = exp(-pow((y - 0.075) * 12.0, 2.0)) * duskFactor * (1.0 - uOvercast * 0.85);
+  sky += vec3(0.24, 0.08, 0.19) * beltBand * antiSolar;
 
   vec3 sunTint = mix(uSunColor, vec3(1.0, 0.36, 0.12), sunsetFactor * 0.78 * (1.0 - uOvercast));
   float sunVis = (1.0 - uOvercast * 0.85) * smoothstep(-0.09, 0.02, sunY);
@@ -575,11 +575,13 @@ void main() {
   vec3 detSunStep = vec3(detSunRotXZ.x, sunStepDir.y, detSunRotXZ.y) * 0.088;
   float lAlign = uLightningIntensity > 0.005 ? pow(max(dot(rd, uLightningDir), 0.0), 5.0) : 0.0;
 
-  // Full-res spatially coherent IGN blue-noise + Golden-Ratio temporal sequence
+  // Uncorrelated quarter-res + sub-pixel blue-noise jitter (eliminates horizontal slicing on Fast/mobile!)
   float temporalCycle = float(uFrameIndex >> 2);
+  vec2 qCoord = floor(gl_FragCoord.xy);
+  float baseNoise = ign(qCoord + uSubPixelOffset * 11.37);
   float rayJitter = isEquirect
     ? fract(ign(fullPixel) + uHdrSampleOffset)
-    : fract(ign(fullPixel) + fract(temporalCycle * 0.61803398875));
+    : fract(baseNoise + fract(temporalCycle * 0.61803398875));
 
   float invLayerThickness = 1.0 / max(uLayerThickness, 0.1);
   float maxShadowOD = 6.2 / max(lightSigma, 0.1);
@@ -777,17 +779,17 @@ void main() {
       // Luminous silver / golden lining when sun pierces thin cumulus borders & hole rims
       float holeRimProximity = (1.0 - smoothstep(0.04, 0.86, weatherInfo.y)) * (1.0 - overcastLock);
       float thinEdgeMask =
-        exp(-tau * 1.18) *
-        smoothstep(0.015, 0.24, density) *
-        (1.0 - 0.52 * smoothstep(0.38, 0.90, density));
-      vec3 rimTint = mix(vec3(1.0, 0.98, 0.93), vec3(1.0, 0.64, 0.26), sunElevFactor * 0.78);
+        exp(-tau * 1.42) *
+        smoothstep(0.02, 0.24, density) *
+        (1.0 - 0.62 * smoothstep(0.32, 0.84, density));
+      vec3 rimTint = mix(vec3(1.0, 0.98, 0.93), vec3(1.0, 0.62, 0.22), sunElevFactor * 0.82);
       vec3 silverRim =
         rimTint *
-        silverLobe *
+        min(silverLobe, 22.0) *
         thinEdgeMask *
-        (0.52 + 0.30 * holeRimProximity);
+        (0.42 + 0.24 * holeRimProximity);
 
-      vec3 directLight = sunRadiance * 0.34 * (ms0 * powderMod * microMod + ms1 + ms2 + ms3 + silverRim);
+      vec3 directLight = sunRadiance * 0.32 * (ms0 * powderMod * microMod + ms1 + ms2 + ms3 + silverRim);
 
       // Luminous cool slate-blue crevices & credible dark flat LCL bases
       float hLocal = clamp(hNorm / max(weatherInfo.z, 0.24), 0.0, 1.0);

@@ -232,9 +232,13 @@ function App() {
     [stopSweep]
   );
 
-  // Track viewport breakpoint cleanly
+  // Track viewport breakpoint cleanly and auto-collapse Studio drawer on narrow mobile screens
   useEffect(() => {
-    const onResize = () => setIsMobile(detectIsMobile());
+    const onResize = () => {
+      const mobile = detectIsMobile();
+      setIsMobile(mobile);
+      if (mobile) setCollapsed(true);
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
