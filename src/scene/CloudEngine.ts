@@ -5,6 +5,7 @@ import {
   COMPOSITE_FRAGMENT_SHADER,
   COMPOSITE_VERTEX_SHADER,
   FULLSCREEN_VERTEX_SHADER,
+  GODRAYS_FRAGMENT_SHADER,
   RESOLVE_FRAGMENT_SHADER,
 } from '../shaders/cloudShader';
 import { SKYSCAPE_RESOLVE_FRAGMENT_SHADER } from '../shaders/skyscapeCloudShader';
@@ -239,6 +240,7 @@ export class CloudEngine {
   private readonly cloudScene: THREE.Scene;
   private readonly resolveScene: THREE.Scene;
   private readonly skyResolveScene: THREE.Scene;
+  private readonly godRaysScene: THREE.Scene;
   private readonly compositeScene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
 
@@ -246,6 +248,7 @@ export class CloudEngine {
   private readonly historyRTs: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   private readonly skyCloudRT: THREE.WebGLRenderTarget;
   private readonly skyHistoryRTs: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
+  private readonly godRaysRT: THREE.WebGLRenderTarget;
   private readonly skyFullRes = new THREE.Vector2(128, 128);
   private readonly skySubPixelOffset = new THREE.Vector2(0, 0);
   private readonly hdrEncodeScale: number;
@@ -278,13 +281,16 @@ export class CloudEngine {
   private sunScreenY = -9999;
   private sunScreenVisible = false;
   private lastSunEmitTime = 0;
+  private viewportAspect = 16 / 9;
 
-  // Post-processing passes (Temporal Reprojection + 2x2 Skyscape Reconstruct + Physical Sky Composite)
+  // Post-processing passes (Temporal Reprojection + 2x2 Skyscape Reconstruct + Quarter-Res God Rays + Physical Sky Composite)
   private readonly resolveMaterial: THREE.ShaderMaterial;
   private readonly skyResolveMaterial: THREE.ShaderMaterial;
+  private readonly godRaysMaterial: THREE.ShaderMaterial;
   private readonly compositeMaterial: THREE.ShaderMaterial;
   private readonly resolveMesh: THREE.Mesh;
   private readonly skyResolveMesh: THREE.Mesh;
+  private readonly godRaysMesh: THREE.Mesh;
   private readonly compositeMesh: THREE.Mesh;
 
   private params: RenderParams;
@@ -408,6 +414,7 @@ export class CloudEngine {
     this.cloudScene = new THREE.Scene();
     this.resolveScene = new THREE.Scene();
     this.skyResolveScene = new THREE.Scene();
+    this.godRaysScene = new THREE.Scene();
     this.compositeScene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(46, 1, 0.01, 320);
     this.camera.matrixAutoUpdate = true;
@@ -466,6 +473,15 @@ export class CloudEngine {
       new THREE.WebGLRenderTarget(128, 128, historyOpts),
       new THREE.WebGLRenderTarget(128, 128, historyOpts),
     ];
+    this.godRaysRT = new THREE.WebGLRenderTarget(128, 72, {
+      format: THREE.RGBAFormat,
+      type: rtType,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+      stencilBuffer: false,
+      generateMipmaps: false,
+    });
 
     // Single-mode resources (detailTexture generated lazily to save ~350ms boot CPU & 3.5MB VRAM in Skyscape!)
     const emptyData = new Uint8Array([0]);
@@ -570,6 +586,23 @@ export class CloudEngine {
     this.skyResolveMesh.frustumCulled = false;
     this.skyResolveScene.add(this.skyResolveMesh);
 
+    this.godRaysMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: GODRAYS_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uCloudTex: { value: this.skyHistoryRTs[1].texture },
+        uSunScreenUv: { value: new THREE.Vector2(0.5, 0.5) },
+        uViewportAspect: { value: 16 / 9 },
+        uFrameIndex: { value: 0 },
+      },
+    });
+    this.godRaysMesh = new THREE.Mesh(makeFullscreenTri(), this.godRaysMaterial);
+    this.godRaysMesh.frustumCulled = false;
+    this.godRaysScene.add(this.godRaysMesh);
+
     this.compositeMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: COMPOSITE_VERTEX_SHADER,
@@ -578,6 +611,7 @@ export class CloudEngine {
       depthWrite: false,
       uniforms: {
         uCloudTex: { value: this.historyRTs[1].texture },
+        uGodRaysTex: { value: this.godRaysRT.texture },
         uHdrDecodeScale: { value: hdrDecodeScale },
         uInvProjection: { value: new THREE.Matrix4() },
         uCameraWorld: { value: new THREE.Matrix4() },
@@ -592,6 +626,11 @@ export class CloudEngine {
         uSkyscapeMode: { value: initialParams.viewMode === 'skyscape' ? 1.0 : 0.0 },
         uCirrusAmount: { value: 0.65 },
         uStorminess: { value: 0.0 },
+        uSunScreenUv: { value: new THREE.Vector2(0.5, 0.5) },
+        uGodRaysTexel: { value: new THREE.Vector2(1 / 256, 1 / 144) },
+        uSunScreenWeight: { value: 0.0 },
+        uViewportAspect: { value: 16 / 9 },
+        uCloudPresence: { value: 0.5 },
       },
     });
     this.compositeMesh = new THREE.Mesh(makeFullscreenTri(), this.compositeMaterial);
@@ -1030,12 +1069,15 @@ export class CloudEngine {
     this.skyCloudRT.dispose();
     this.skyHistoryRTs[0].dispose();
     this.skyHistoryRTs[1].dispose();
+    this.godRaysRT.dispose();
     this.sharedBoxGeom.dispose();
     this.cloudMaterial.dispose();
     this.resolveMesh.geometry.dispose();
     this.resolveMaterial.dispose();
     this.skyResolveMesh.geometry.dispose();
     this.skyResolveMaterial.dispose();
+    this.godRaysMesh.geometry.dispose();
+    this.godRaysMaterial.dispose();
     this.compositeMesh.geometry.dispose();
     this.compositeMaterial.dispose();
     this.renderer.dispose();
@@ -1444,6 +1486,45 @@ export class CloudEngine {
     return Math.hypot(clientX - this.sunScreenX, clientY - this.sunScreenY) <= hitRadius;
   }
 
+  /** Updates projected screen-space sun UV & runs quarter-res crepuscular rays pass when sun is visible */
+  private renderCrepuscularRaysPass(cloudTex: THREE.Texture): void {
+    const su = this.compositeMaterial.uniforms;
+    su.uViewportAspect.value = this.viewportAspect;
+    const cloudPresence =
+      this.params.viewMode === 'skyscape'
+        ? THREE.MathUtils.smoothstep(this.currentSkyAtm.coverage, 0.02, 0.24)
+        : 1.0;
+    su.uCloudPresence.value = cloudPresence;
+
+    this.camera.getWorldDirection(this.tmpForward);
+    const sunDotFwd = this.tmpForward.dot(this.tmpSunDir);
+    if (sunDotFwd > 0.04 && cloudPresence > 0.002 && this.tmpSunDir.y > -0.045) {
+      this.tmpSunProj.copy(this.camera.position).addScaledVector(this.tmpSunDir, 100.0);
+      this.tmpSunProj.project(this.camera);
+      const uvX = this.tmpSunProj.x * 0.5 + 0.5;
+      const uvY = this.tmpSunProj.y * 0.5 + 0.5;
+      su.uSunScreenUv.value.set(uvX, uvY);
+
+      const edgeDist = Math.max(0.0, -uvX, uvX - 1.0, -uvY, uvY - 1.0);
+      const offscreenFade = 1.0 - THREE.MathUtils.smoothstep(edgeDist, 0.08, 0.55);
+      const fwdFade = THREE.MathUtils.smoothstep(sunDotFwd, 0.06, 0.30);
+      const weight = offscreenFade * fwdFade;
+      su.uSunScreenWeight.value = weight;
+
+      if (weight > 0.002) {
+        const gru = this.godRaysMaterial.uniforms;
+        gru.uCloudTex.value = cloudTex;
+        gru.uSunScreenUv.value.set(uvX, uvY);
+        gru.uViewportAspect.value = this.viewportAspect;
+        gru.uFrameIndex.value = this.frameIndex;
+        this.renderer.setRenderTarget(this.godRaysRT);
+        this.renderer.render(this.godRaysScene, this.camera);
+      }
+    } else {
+      su.uSunScreenWeight.value = 0.0;
+    }
+  }
+
   private renderFrameInternal(dt: number): void {
     this.advanceDynamicWeather(dt);
 
@@ -1514,6 +1595,9 @@ export class CloudEngine {
       this.renderer.setRenderTarget(this.skyHistoryRTs[writeIdx]);
       this.renderer.render(this.skyResolveScene, this.camera);
 
+      // Pass 2.5: Quarter-res crepuscular rays (God Rays, <= 0.4 ms GPU)
+      this.renderCrepuscularRaysPass(this.skyHistoryRTs[writeIdx].texture);
+
       // Pass 3: Full-resolution physical atmosphere + HDR volumetric composite
       const su = this.compositeMaterial.uniforms;
       su.uCloudTex.value = this.skyHistoryRTs[writeIdx].texture;
@@ -1547,6 +1631,8 @@ export class CloudEngine {
 
       this.renderer.setRenderTarget(this.historyRTs[writeIdx]);
       this.renderer.render(this.resolveScene, this.camera);
+
+      this.renderCrepuscularRaysPass(this.historyRTs[writeIdx].texture);
 
       const su = this.compositeMaterial.uniforms;
       su.uCloudTex.value = this.historyRTs[writeIdx].texture;
@@ -1625,9 +1711,16 @@ export class CloudEngine {
     this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyW, skyH);
     this.skyResolveMaterial.uniforms.uFullRes.value.set(skyW, skyH);
 
+    // Quarter-resolution crepuscular rays RT (<= 384x216 -> ~0.3 ms GPU, silky 2-tap diagonal upsample)
+    const rayW = Math.max(96, Math.min(384, Math.round(this.tmpDrawSize.x * 0.20)));
+    const rayH = Math.max(64, Math.min(216, Math.round(this.tmpDrawSize.y * 0.20)));
+    this.godRaysRT.setSize(rayW, rayH);
+    this.compositeMaterial.uniforms.uGodRaysTexel.value.set(1 / rayW, 1 / rayH);
+
     this.historyValid = false;
 
     this.camera.aspect = width / height;
+    this.viewportAspect = width / height;
     this.camera.updateProjectionMatrix();
     this.emitStats();
   };

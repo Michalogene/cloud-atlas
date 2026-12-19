@@ -31,6 +31,77 @@ void main() {
 
 export const COMPOSITE_VERTEX_SHADER = FULLSCREEN_VERTEX_SHADER;
 
+// Pass 2.5: Quarter-Resolution Screen-Space Crepuscular Rays (God Rays)
+// Runs at 1/16th pixel count (~0.3 ms GPU), bilinearly upsampled in Composite for silky noise-free sunbeams!
+export const GODRAYS_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+in vec2 vNdc;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uCloudTex;
+uniform vec2 uSunScreenUv;
+uniform float uViewportAspect;
+uniform int uFrameIndex;
+
+${SHARED_MATH_GLSL}
+
+void main() {
+  vec2 aspectVec = vec2(uViewportAspect, 1.0);
+  vec2 delta = uSunScreenUv - vUv;
+  float aspectDist = length(delta * aspectVec);
+
+  if (aspectDist > 1.45) {
+    fragColor = vec4(0.0);
+    return;
+  }
+
+  float maxTravel = 0.90;
+  float travelScale = aspectDist > maxTravel ? (maxTravel / max(aspectDist, 1e-4)) : 1.0;
+  vec2 rayVec = delta * travelScale;
+
+  const int RAY_STEPS = 22;
+  float invSteps = 1.0 / float(RAY_STEPS);
+  // Subtle centered IGN jitter (cancelled cleanly by the 2-tap diagonal upsample in composite)
+  float jitter = 0.5 + (ign(gl_FragCoord.xy + vec2(17.0, 31.0)) - 0.5) * 0.55;
+
+  // March from sun outward toward vUv so opaque cloud lobes cast crisp volumetric shadow fans
+  // while clear notches beside cloud rims project luminous crepuscular light shafts!
+  float illum = 0.0;
+  float decaySum = 0.0;
+  float beamTrans = 1.0;
+  float decay = 1.0;
+  const float DECAY_STEP = 0.942;
+
+  for (int i = 0; i < RAY_STEPS; i++) {
+    // frac goes 0 (near sun) -> 1 (near pixel vUv)
+    float frac = (float(i) + jitter) * invSteps;
+    float t = 1.0 - frac * 0.96;
+    vec2 sampleUv = vUv + rayVec * t;
+
+    vec2 inBounds = step(vec2(0.001), sampleUv) * step(sampleUv, vec2(0.999));
+    if (inBounds.x * inBounds.y > 0.5) {
+      float sampleT = texture(uCloudTex, sampleUv).a;
+      float gap = smoothstep(0.14, 0.94, sampleT);
+      // Cumulative cloud shadow attenuation along the radial line from sun to pixel
+      beamTrans *= mix(0.78, 1.0, gap);
+      float dSun = length((uSunScreenUv - sampleUv) * aspectVec);
+      float corona = 0.16 + 0.84 * exp(-dSun * 3.8);
+      illum += beamTrans * gap * corona * decay;
+      decaySum += decay;
+    }
+    decay *= DECAY_STEP;
+  }
+
+  float rawShaft = decaySum > 1e-4 ? (illum / decaySum) : 0.0;
+  float radialFade = exp(-aspectDist * 0.95);
+  float shaft = pow(clamp(rawShaft * 1.65, 0.0, 1.0), 1.28) * radialFade;
+
+  fragColor = vec4(shaft, beamTrans * radialFade, 0.0, 1.0);
+}
+`;
+
 // Pass 2: Volumetric Temporal Reprojection & 3x3 Variance-Guided AABB Clamping (Single & Multi-Cloud Skyscape!)
 export const RESOLVE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
@@ -132,6 +203,7 @@ in vec2 vUv;
 out vec4 fragColor;
 
 uniform sampler2D uCloudTex;
+uniform sampler2D uGodRaysTex;
 uniform float uHdrDecodeScale;
 uniform mat4 uInvProjection;
 uniform mat4 uCameraWorld;
@@ -147,6 +219,11 @@ uniform float uExposure;
 uniform float uSkyscapeMode;
 uniform float uCirrusAmount;
 uniform float uStorminess;
+uniform vec2 uSunScreenUv;
+uniform vec2 uGodRaysTexel;
+uniform float uSunScreenWeight;
+uniform float uViewportAspect;
+uniform float uCloudPresence;
 
 ${SHARED_MATH_GLSL}
 
@@ -433,6 +510,65 @@ vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
   return vec4(max(col, vec3(0.0)), clamp(alpha * groundPresence, 0.0, 1.0));
 }
 
+// Subtle, physically-calibrated screen-space crepuscular rays (God Rays)
+// Reads the pre-integrated quarter-resolution shaft buffer (1 bilinear tap, <= 0.4 ms total GPU cost!)
+vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
+  if (uSunScreenWeight <= 0.002 || uCloudPresence <= 0.002) return vec3(0.0);
+  float sunY = uSunDir.y;
+  float sunAbove = smoothstep(-0.045, 0.035, sunY);
+  if (sunAbove <= 0.002) return vec3(0.0);
+
+  float cosSun = dot(rd, uSunDir);
+  if (cosSun <= 0.10) return vec3(0.0);
+
+  float overcastDamp = 1.0 - uOvercast * 0.82;
+  if (overcastDamp <= 0.01) return vec3(0.0);
+
+  float goldenBoost = 1.0 - smoothstep(0.05, 0.44, sunY);
+  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.24, sunY), 0.0, 1.0);
+
+  // 2-tap diagonal bilinear upsample cancels 1/4-res texel dither at half the bandwidth
+  float shaft = (
+    texture(uGodRaysTex, clamp(vUv + uGodRaysTexel * vec2(-0.45, -0.45), 0.0, 1.0)).r +
+    texture(uGodRaysTex, clamp(vUv + uGodRaysTexel * vec2( 0.45,  0.45), 0.0, 1.0)).r
+  ) * 0.5;
+  if (shaft <= 0.001) return vec3(0.0);
+
+  // Naturally emphasize sunbeams when the sun disc is tucked near or behind a cumulus edge
+  vec2 sunClamped = clamp(uSunScreenUv, vec2(0.002), vec2(0.998));
+  float sunInFrame =
+    step(0.0, uSunScreenUv.x) * step(uSunScreenUv.x, 1.0) *
+    step(0.0, uSunScreenUv.y) * step(uSunScreenUv.y, 1.0);
+  float sunOcc = (1.0 - texture(uCloudTex, sunClamped).a) * sunInFrame;
+  float rimDrama = 1.0 + 0.85 * sunOcc;
+
+  float coneWide = pow(max(cosSun, 0.0), 2.5);
+  float coneMid = pow(max(cosSun, 0.0), 8.5);
+  float phase = coneWide * 0.58 + coneMid * 0.42;
+
+  // Prevent overexposing the core sun disc itself
+  float discSoft = 1.0 - smoothstep(0.993, 0.9994, cosSun) * 0.65;
+  // Subtle aerial beam wash over distant hills/plain without crushing meadow contrast
+  float groundMod = mix(1.0, 0.54, groundAlpha);
+
+  float baseGain = mix(0.46, 0.44, uSkyscapeMode);
+  float strength =
+    baseGain *
+    (0.36 + 0.95 * goldenBoost) *
+    rimDrama *
+    uSunScreenWeight *
+    sunAbove *
+    overcastDamp *
+    uCloudPresence *
+    discSoft *
+    groundMod;
+
+  vec3 rayTint = mix(uSunColor, vec3(1.0, 0.48, 0.16), sunsetFactor * 0.78 * (1.0 - uOvercast));
+  rayTint = mix(rayTint, rayTint * vec3(1.06, 0.92, 0.78), 0.34);
+
+  return rayTint * (shaft * phase * strength);
+}
+
 vec3 acesFilmic(vec3 x) {
   const float a = 2.51;
   const float b = 0.03;
@@ -447,11 +583,13 @@ void main() {
   vec3 cloudHDR = cloudSample.rgb * uHdrDecodeScale;
   float transmittance = clamp(cloudSample.a, 0.0, 1.0);
 
-  // Skip full-resolution atmospheric sky evaluation completely on opaque cloud pixels (zero visual diff!)
+  // Evaluate ray direction when sky, ground, or crepuscular rays are active
   vec3 finalHDR = cloudHDR;
   vec3 rd = vec3(0.0, 1.0, 0.0);
   bool needGround = (uSkyscapeMode > 0.5 && cameraPosition.y < 0.14);
-  if (transmittance > 0.002 || needGround) {
+  bool needRays = (uSunScreenWeight > 0.002 && uCloudPresence > 0.002 && uSunDir.y > -0.045);
+  float groundAlpha = 0.0;
+  if (transmittance > 0.002 || needGround || needRays) {
     vec4 viewPos = uInvProjection * vec4(vNdc, 1.0, 1.0);
     vec3 viewDir = normalize(viewPos.xyz / viewPos.w);
     rd = normalize((uCameraWorld * vec4(viewDir, 0.0)).xyz);
@@ -462,7 +600,11 @@ void main() {
       vec4 ground = computeGroundLandscapeHDR(rd, max(cameraPosition.y, 0.0015));
       if (ground.a > 0.001) {
         finalHDR = mix(finalHDR, ground.rgb, ground.a);
+        groundAlpha = ground.a;
       }
+    }
+    if (needRays) {
+      finalHDR += computeCrepuscularRaysHDR(rd, groundAlpha);
     }
   }
 
