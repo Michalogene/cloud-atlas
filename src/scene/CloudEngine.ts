@@ -46,8 +46,8 @@ const QUALITY_CONFIG: Record<
   }
 > = {
   fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 40, skyLight: 3, skyScale: 0.55, skyMaxEdge: 768 },
-  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 56, skyLight: 4, skyScale: 0.72, skyMaxEdge: 1024 },
-  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 74, skyLight: 4, skyScale: 0.86, skyMaxEdge: 1360 },
+  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 54, skyLight: 4, skyScale: 0.72, skyMaxEdge: 1024 },
+  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 72, skyLight: 4, skyScale: 0.85, skyMaxEdge: 1360 },
 };
 
 // Bayer 2x2 interleaved sub-pixel scan order (1/4 rays per frame -> full 100% native resolution!)

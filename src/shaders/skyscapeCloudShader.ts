@@ -229,10 +229,10 @@ float evaluateCoarseFromWeather(
   return clamp(d, 0.0, 1.0);
 }
 
-// Full 3D Volumetric Cloud Density (1 shape tap + 1 detail tap + close-up micro tap only < 16 km!)
-// Single-mode Dual-Regime: crisp cauliflower firmCore + soft atmospheric vaporFringe
+// Full 3D Volumetric Cloud Density (Single-mode 3-octave cauliflower florets + sculpted overcast shelves!)
 float sampleCloudDensityFromWeather(
   vec3 p,
+  float tDist,
   float hNorm,
   vec4 wm,
   vec4 cachedWB,
@@ -240,12 +240,15 @@ float sampleCloudDensityFromWeather(
   float holeActivity,
   float holeRadius,
   float detailLod,
+  float transmittance,
   out vec4 infoOut,
   out float outDetFbm,
+  out float outMicroFbm,
   out vec3 outDetCoord,
   out vec3 outShapeCoord
 ) {
   outDetFbm = 0.5;
+  outMicroFbm = 0.5;
   outDetCoord = vec3(0.0);
   outShapeCoord = vec3(0.0);
 
@@ -289,7 +292,7 @@ float sampleCloudDensityFromWeather(
 
   float minH = mix(mix(0.30, 0.40, localType), 0.44, overcastLock);
   float maxH = mix(0.68, 1.00, localType);
-  float domeVar = (shape.r - 0.5) * 0.20 + (lowFbm - 0.5) * 0.10;
+  float domeVar = (shape.r - 0.5) * 0.22 + (lowFbm - 0.5) * 0.12;
   float hScale = clamp(mix(minH, maxH, heightField) + rimBoost * 0.16 + domeVar, 0.26, 1.0);
   infoOut = vec4(effCov, holeMask, hScale, localType);
 
@@ -299,66 +302,76 @@ float sampleCloudDensityFromWeather(
 
   float hRel = clamp(hNorm / max(hScale, 0.24), 0.0, 1.0);
 
-  float coreCeilingBand = smoothstep(0.04, 0.24, hRel) * smoothstep(0.92, 0.46, hRel);
-  float overcastBaseFloor = (0.48 + 0.34 * lowFbm + 0.18 * heightField) * coreCeilingBand;
+  // Layered overcast ceiling: continuous solid cover from ground (no pinholes) while preserving internal
+  // stratocumulus shelves, convective rolls, and volumetric corridors when flying inside!
+  float coreCeilingBand = smoothstep(0.06, 0.26, hRel) * smoothstep(0.90, 0.44, hRel);
+  float shelfStrata = 0.72 + 0.28 * sin(hRel * 7.8 + shape.r * 3.4 + heightField * 2.6);
+  float overcastBaseFloor = (0.34 + 0.42 * lowFbm + 0.24 * heightField) * shelfStrata * coreCeilingBand;
 
-  float shapeErode = (1.0 - lowFbm) * mix(0.42, 0.54, localType) * (1.0 - overcastLock * 0.72 * coreCeilingBand);
+  float shapeErode = (1.0 - lowFbm) * mix(0.44, 0.56, localType) * (1.0 - overcastLock * 0.42 * coreCeilingBand);
   float baseShape = max(shape.r, mix(0.0, overcastBaseFloor, overcastLock));
   float baseCloud = remap(baseShape, shapeErode, 1.0, 0.0, 1.0) * hGrad;
 
-  float covCut = mix(0.65, 0.05, effCov);
+  float covCut = mix(0.65, 0.06, effCov);
   float baseMass = remap(baseCloud, covCut * (1.0 - effCov * 0.78), 1.0, 0.0, 1.0);
   baseMass = clamp(baseMass * mix(0.92, 1.14, effCov), 0.0, 1.0);
   if (baseMass <= 0.004) return 0.0;
 
-  // Dual-Regime Physical Cloud Density (hyper-detailed crisp cauliflower billows + soft vapor fringe)
+  // Dual-Regime 3-Octave Cauliflower Sculpting (Single-Mode parity!)
   float finalDensity = baseMass;
   if (detailLod > 0.02 && uDetail > 0.01) {
     vec3 pAdv = vec3(p.x + uWindOffset.x, p.y, p.z + uWindOffset.y);
     vec3 windShear = vec3(0.34, 0.0, 0.20) * (hNorm * hNorm);
-    vec3 swirlWarp = (shape.gba - 0.5) * 0.30;
+    vec3 swirlWarp = (shape.gba - 0.5) * 0.34;
     vec3 detailPos = pAdv + windShear * 1.1 + swirlWarp + uSeedShapeOffset * 0.5;
     vec2 detRotXZ = WEATHER_ROT_B * detailPos.xz;
-    vec3 detailCoord = vec3(detRotXZ.x, detailPos.y, detRotXZ.y) * 1.02;
+    vec3 detailCoord = vec3(detRotXZ.x, detailPos.y, detRotXZ.y) * 1.08;
     outDetCoord = detailCoord;
 
+    // Octave 1 (96^3 Worley): primary billowing cauliflower lobes
     vec4 det = texture(uDetailTex, detailCoord);
     float detFbm = det.r * 0.52 + det.g * 0.31 + det.b * 0.17;
     outDetFbm = detFbm;
 
     float flatBaseProtect = smoothstep(0.03, 0.18, hRel);
-    float detCarve = mix(1.0 - detFbm * 0.72, 1.0 - detFbm, flatBaseProtect);
-    float shellMask = smoothstep(0.93, 0.05, baseMass) * (1.0 - overcastLock * 0.65 * coreCeilingBand);
-    float erodeAmt = detCarve * 0.62 * uDetail * detailLod * shellMask;
+    float detCarve = mix(1.0 - detFbm * 0.74, 1.0 - detFbm, flatBaseProtect);
+    // Keep sculpting active even inside overcast cores (min floor 0.34) so interiors stay richly sculpted!
+    float shellMask = max(smoothstep(0.94, 0.05, baseMass), overcastLock * 0.34);
+    float erodeAmt = detCarve * 0.64 * uDetail * detailLod * shellMask;
     float carved = remap(baseMass, erodeAmt, 1.0, 0.0, 1.0);
 
-    // Close-range micro-cauliflower octave (< 16 km only -> zero global perf cost, razor-sharp close-ups!)
+    // Octave 2 (< 26 km, outer visible shell only): crisp secondary cauliflower florets (zero-mean plump relief!)
     float microFbm = detFbm;
-    if (detailLod > 0.58 && shellMask > 0.06) {
-      float microW = smoothstep(0.58, 1.0, detailLod);
-      vec3 microCoord = detailCoord * 2.25 + vec3(0.17, -0.09, 0.23);
-      vec4 micro = texture(uDetailTex, microCoord);
-      microFbm = micro.r * 0.48 + micro.g * 0.33 + micro.b * 0.19;
-      float microRelief = (microFbm - 0.47) * 0.38 * uDetail * shellMask * microW;
-      carved = clamp(carved + microRelief, 0.0, 1.0);
-      outDetFbm = mix(detFbm, detFbm * 0.60 + microFbm * 0.40, microW);
+    if (tDist < 26.0 && transmittance > 0.22 && shellMask > 0.06) {
+      float medW = smoothstep(26.0, 5.0, tDist);
+      vec3 hiCoord = detailCoord * 2.45 + vec3(0.17, -0.09, 0.23);
+      vec4 hi = texture(uDetailTex, hiCoord);
+      microFbm = hi.r * 0.48 + hi.g * 0.33 + hi.b * 0.19;
+      float hiRelief = (microFbm - 0.47) * 0.42 * uDetail * shellMask * medW;
+      carved = clamp(carved + hiRelief, 0.0, 1.0);
+      outDetFbm = mix(detFbm, detFbm * 0.58 + microFbm * 0.42, medW);
     }
+    outMicroFbm = microFbm;
 
-    float edgeHi = mix(0.32, 0.20, smoothstep(0.12, 0.72, hRel));
-    float firmCore = smoothstep(0.014, edgeHi, carved) * mix(0.80, 1.0, carved);
+    // Regime A: Crisp firm cauliflower cumulus core (Single-mode edgeHi curve)
+    float edgeHi = mix(0.34, 0.19, smoothstep(0.12, 0.72, hRel));
+    float firmCore = smoothstep(0.012, edgeHi, carved) * mix(0.80, 1.0, carved);
 
-    float vaporNoise = mix(0.30, 0.94, microFbm * 0.55 + det.a * 0.45);
-    float vaporEnv = smoothstep(0.005, 0.34, baseMass) * (1.0 - smoothstep(0.30, 0.80, firmCore));
-    float vaporStrength = mix(0.26, 0.16, smoothstep(0.50, 0.92, hRel)) * detailLod;
+    // Regime B: Soft atmospheric water-vapor fringe around crisp cauliflower borders
+    float vaporNoise = mix(0.28, 0.95, microFbm * 0.58 + det.a * 0.42);
+    float vaporEnv = smoothstep(0.005, 0.36, baseMass) * (1.0 - smoothstep(0.28, 0.78, firmCore));
+    float vaporStrength = mix(0.28, 0.18, smoothstep(0.50, 0.92, hRel)) * detailLod;
     float vaporFringe = baseMass * vaporEnv * vaporNoise * vaporStrength;
 
     finalDensity = clamp(firmCore + vaporFringe * (1.0 - firmCore * 0.85), 0.0, 1.0);
   } else {
-    finalDensity = smoothstep(0.020, 0.28, baseMass) * mix(0.80, 1.0, baseMass);
+    finalDensity = smoothstep(0.018, 0.26, baseMass) * mix(0.82, 1.0, baseMass);
   }
 
+  // When flying directly inside the cloud deck, soften immediate <380m fog so volumetric cloud walls & canyons remain visible!
+  float nearCamSoft = mix(1.0, smoothstep(0.04, 0.38, tDist), overcastLock * 0.55 + 0.25);
   float verticalMass = mix(0.92, 1.15, smoothstep(0.04, 0.56, hRel));
-  return clamp(finalDensity * verticalMass, 0.0, 1.0);
+  return clamp(finalDensity * verticalMass * nearCamSoft, 0.0, 1.0);
 }
 
 // Fast sun shadow sample (reuses current wm on near steps < 0.7 km -> 1 single 3D tap!)
@@ -680,23 +693,27 @@ void main() {
         continue;
       }
 
-      // Crisp near-field step refinement when inside close foreground clouds (zero slicing, low cost!)
-      float ds = (t < 24.0 && stepDist > 0.14) ? 0.62 : 1.0;
+      // Shell-adaptive stepping: crisp on outer foreground shells (<22 km), fast inside opaque cores
+      float ds = (t < 22.0 && transmittance > 0.20 && stepDist > 0.13)
+        ? 0.68
+        : (transmittance <= 0.18 ? 1.45 : 1.0);
       float effStep = stepDist * ds;
 
       float effDetailLod = 0.0;
-      if (transmittance > 0.08 && t < 54.0) {
-        float detailLod = 1.0 - smoothstep(14.0, 54.0, t);
+      if (transmittance > 0.10 && t < 56.0) {
+        float detailLod = 1.0 - smoothstep(14.0, 56.0, t);
         float closeDetail = smoothstep(16.0, 2.5, t);
-        effDetailLod = max(detailLod * 0.88, closeDetail);
+        effDetailLod = max(detailLod * 0.90, closeDetail);
       }
 
       vec4 weatherInfo;
       float detFbm;
+      float microFbm;
       vec3 detCoord;
       vec3 shapeCoord;
       float density = sampleCloudDensityFromWeather(
         p,
+        t,
         hNorm,
         wm,
         cachedWB,
@@ -704,8 +721,10 @@ void main() {
         holeActivity,
         holeRadius,
         effDetailLod,
+        transmittance,
         weatherInfo,
         detFbm,
+        microFbm,
         detCoord,
         shapeCoord
       );
@@ -754,18 +773,20 @@ void main() {
         }
       }
 
-      // Single-mode directional Worley cauliflower ridge micro-shading (1 L2-cached tap)
+      // Single-mode sculpted micro-sun self-shadowing (1 fast L2-cached 96^3 3-octave Worley tap!)
       float lobeSunDiff = 0.0;
-      if (effDetailLod > 0.14 && transmittance > 0.14 && uDetail > 0.02) {
+      float microShadowAdd = 0.0;
+      if (effDetailLod > 0.14 && transmittance > 0.18 && uDetail > 0.02) {
         vec4 detSun = texture(uDetailTex, detCoord + detSunStep);
         float detSunFbm = detSun.r * 0.52 + detSun.g * 0.31 + detSun.b * 0.17;
         lobeSunDiff = (detFbm - detSunFbm) * effDetailLod * uDetail;
+        microShadowAdd = max(0.0, -lobeSunDiff) * 0.72 * density;
       }
 
-      float tau = max(0.0, lightOD * lightSigma - lobeSunDiff * 0.95);
+      float tau = max(0.0, lightOD * lightSigma + microShadowAdd - lobeSunDiff * 1.05);
 
-      float ridgeRelief = clamp((density - nearSunD) * 1.90 + lobeSunDiff * 4.35, -0.62, 0.62);
-      float microMod = 1.0 + ridgeRelief * 0.82 * exp(-tau * 0.48);
+      float ridgeRelief = clamp((density - nearSunD) * 2.05 + lobeSunDiff * 4.85, -0.62, 0.68);
+      float microMod = 1.0 + ridgeRelief * 0.85 * exp(-tau * 0.45);
 
       vec3 ms0 = 1.000 * exp(-tau * 1.000 * spectralExt) * p0;
       vec3 ms1 = 0.450 * exp(-tau * 0.410 * spectralExt) * p1;
@@ -807,11 +828,13 @@ void main() {
       float bellyDarken = exp(-thickBelly * (1.42 + uStorminess * 0.95) * pow(1.0 - hLocal, 1.32));
       float holeRimLift = mix(1.0, 1.15, holeRimProximity);
 
-      float worleyAo = mix(0.56, 1.18, detFbm);
-      float creviceAo = mix(0.35, 1.0, clamp(exp(-(density * 0.72 + nearSunD * 0.54)) * worleyAo, 0.0, 1.0));
+      float worleyAo = mix(0.48, 1.22, detFbm);
+      float creviceAo = mix(0.32, 1.0, clamp(exp(-(density * 0.76 + nearSunD * 0.56)) * worleyAo, 0.0, 1.0));
+      // Ambient diffuse floret contrast stays active EVEN in full shadow / overcast (fixes flat overcast ceilings!)
+      float diffuseFloretMod = mix(0.84, 1.18, clamp(detFbm * 0.65 + microFbm * 0.35, 0.0, 1.0));
 
       vec3 skyTint = mix(uAmbientTop * vec3(0.84, 0.96, 1.20), uAmbientTop * vec3(1.02, 1.05, 1.10), uOvercast);
-      vec3 topAmb = skyTint * (0.22 + 0.78 * pow(hLocal, 0.82)) * (0.26 + 0.74 * skyVis) * (0.50 + 0.50 * bellyDarken);
+      vec3 topAmb = skyTint * (0.22 + 0.78 * pow(hLocal, 0.82)) * (0.24 + 0.76 * skyVis) * (0.50 + 0.50 * bellyDarken);
 
       vec3 warmBounce = mix(
         uAmbientBottom * 1.05,
@@ -822,10 +845,10 @@ void main() {
 
       float overcastDiffuse =
         uOvercast *
-        (1.0 - uStorminess * 0.58) *
-        (0.45 + 0.55 * (1.0 - weatherInfo.z * 0.52)) *
-        mix(0.76, 1.22, detFbm);
-      vec3 ovGlow = mix(uAmbientTop, uSkyHorizon * 0.82, 0.42) * overcastDiffuse * 0.42;
+        (1.0 - uStorminess * 0.55) *
+        (0.40 + 0.60 * (1.0 - weatherInfo.z * 0.55)) *
+        mix(0.64, 1.34, detFbm);
+      vec3 ovGlow = mix(uAmbientTop, uSkyHorizon * 0.82, 0.42) * overcastDiffuse * 0.46;
 
       float undersideShadow = mix(0.54 + 0.46 * bellyDarken, 1.0, smoothstep(0.04, 0.48, hLocal) + holeRimProximity * 0.30);
       directLight *= clamp(undersideShadow, 0.44, 1.0);
@@ -833,6 +856,7 @@ void main() {
       vec3 ambientLight =
         ((topAmb + botAmb) * (0.64 + 0.42 * uOvercast) + ovGlow) *
         creviceAo *
+        diffuseFloretMod *
         holeRimLift *
         (0.20 + 0.80 * sunDaylight);
 

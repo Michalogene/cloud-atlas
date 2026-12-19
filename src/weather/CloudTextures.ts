@@ -198,15 +198,15 @@ void main() {
   float w16 = worley3D(p, 16.0);
   float wFbm = w4 * 0.625 + w8 * 0.25 + w16 * 0.125;
 
-  // High-contrast Perlin-Worley spanning full [0..1] range: crisp rounded cauliflower crowns & deep cavities!
-  float perlinWorley = mix(pFbm, wFbm, 0.62);
-  perlinWorley = remap(perlinWorley, 0.24, 0.83, 0.0, 1.0);
-  perlinWorley = pow(clamp(perlinWorley, 0.0, 1.0), 0.86);
+  // High-contrast Perlin-Worley spanning full [0..1] range: plump rounded cauliflower crowns & deep cavities!
+  float perlinWorley = mix(pFbm, wFbm, 0.68);
+  perlinWorley = remap(perlinWorley, 0.22, 0.82, 0.0, 1.0);
+  perlinWorley = pow(clamp(perlinWorley, 0.0, 1.0), 0.80);
 
-  // Puffy rounded cauliflower Worley octaves (pow 0.78 matches Single-mode detail sculpting!)
-  float w1 = pow(clamp(remap(worley3D(p, 6.0), 0.12, 0.90, 0.0, 1.0), 0.0, 1.0), 0.78);
-  float w2 = pow(clamp(remap(worley3D(p, 12.0), 0.12, 0.90, 0.0, 1.0), 0.0, 1.0), 0.78);
-  float w3 = pow(clamp(remap(worley3D(p, 20.0), 0.12, 0.90, 0.0, 1.0), 0.0, 1.0), 0.78);
+  // Plump rounded cauliflower Worley octaves with crisp dark crevices between lobes (matches Single mode!)
+  float w1 = pow(clamp(remap(worley3D(p, 5.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
+  float w2 = pow(clamp(remap(worley3D(p, 11.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
+  float w3 = pow(clamp(remap(worley3D(p, 20.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
 
   fragColor = vec4(
     clamp(perlinWorley, 0.0, 1.0),
@@ -236,10 +236,11 @@ void main() {
   float w = (zSlice + 0.5) / uSize;
   vec3 p = vec3(localUv, w);
 
-  float w0 = pow(clamp(remap(worley3D(p, 5.0), 0.10, 0.90, 0.0, 1.0), 0.0, 1.0), 0.78);
-  float w1 = pow(clamp(remap(worley3D(p, 10.0), 0.10, 0.90, 0.0, 1.0), 0.0, 1.0), 0.78);
-  float w2 = pow(clamp(remap(worley3D(p, 18.0), 0.10, 0.90, 0.0, 1.0), 0.0, 1.0), 0.78);
-  float wisps = remap(perlinFbm3D(p + vec3(0.31, 0.17, 0.63), 6.0), 0.22, 0.78, 0.0, 1.0);
+  // Single-mode matched 3-octave plump cauliflower Worley (periods 4, 9, 18) with crisp crevice contrast
+  float w0 = pow(clamp(remap(worley3D(p, 4.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
+  float w1 = pow(clamp(remap(worley3D(p, 9.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
+  float w2 = pow(clamp(remap(worley3D(p, 18.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
+  float wisps = remap(perlinFbm3D(p + vec3(0.31, 0.17, 0.63), 6.0), 0.20, 0.80, 0.0, 1.0);
 
   fragColor = vec4(
     clamp(w0, 0.0, 1.0),
@@ -281,17 +282,21 @@ void main() {
     perlin2D(fract(uv + sA + vec2(0.24, 0.83)), 10.0) - 0.5
   );
 
-  // R: Macro Coverage Field (seed-varied mix of convective cells, streets, and mesoscale banks)
-  vec2 covUv = fract(uv + sA + warp * 0.13);
-  float covMacro = perlinFbm2D(covUv, 5.0);
-  float covMed = perlinFbm2D(fract(uv + sB + warp * 0.08 + vec2(0.37, 0.19)), 10.0);
-  vec2 covCell = voronoi2D(fract(uv + sC + warp * 0.09), 7.0);
-  float cellBillow = clamp(1.0 - covCell.x * 1.15, 0.0, 1.0);
-  float wCell = clamp(uCellMix, 0.18, 0.56);
-  float wMacro = (1.0 - wCell) * 0.65;
-  float wMed = (1.0 - wCell) * 0.35;
-  float coverageField = covMacro * wMacro + covMed * wMed + cellBillow * wCell;
-  coverageField = remap(coverageField, 0.22, 0.74, 0.0, 1.0);
+  // R: Hierarchical Macro Coverage Field (giant cathedral cumulus cores + flanking shoulders + crisp detached fractus)
+  vec2 covUv = fract(uv + sA + warp * 0.14);
+  float covMacro = perlinFbm2D(covUv, 4.0);
+  float covMed = perlinFbm2D(fract(uv + sB + warp * 0.09 + vec2(0.37, 0.19)), 9.0);
+  vec2 covCell = voronoi2D(fract(uv + sC + warp * 0.10), 6.0);
+  float cellBillow = pow(clamp(1.0 - covCell.x * 1.18, 0.0, 1.0), 0.85);
+  // Small satellite fair-weather fractus cloudlets around big cumulus clusters
+  vec2 fractusCell = voronoi2D(fract(uv + sA + fineWarp * 0.06 + vec2(0.57, 0.13)), 15.0);
+  float fractus = smoothstep(0.55, 0.95, clamp(1.0 - fractusCell.x * 1.45, 0.0, 1.0)) * smoothstep(0.45, 0.85, fractusCell.y) * 0.28;
+
+  float wCell = clamp(uCellMix, 0.20, 0.56);
+  float wMacro = (1.0 - wCell) * 0.62;
+  float wMed = (1.0 - wCell) * 0.38;
+  float coverageField = covMacro * wMacro + covMed * wMed + cellBillow * wCell + fractus;
+  coverageField = remap(coverageField, 0.20, 0.76, 0.0, 1.0);
 
   // G: Volumetric Holes / Breaks Carve Field
   vec2 holeUvA = fract(uv + sB + warp * 0.14 + fineWarp * 0.048);
@@ -305,13 +310,15 @@ void main() {
   float edgePerturb = (perlinFbm2D(fract(uv + sA + vec2(0.19, 0.77)), 12.0) - 0.5) * 0.28;
   float holeField = clamp(min(largeHole, medHole * 1.04) + edgePerturb, 0.0, 1.0);
 
-  // B: Cloud Top Height / Relief (dramatic undulating domes & towering peaks)
-  vec2 hUv = fract(uv + sC + warp * 0.08 + vec2(0.61, 0.23));
-  float hMacro = perlinFbm2D(hUv, 6.0);
-  vec2 hCell = voronoi2D(fract(uv + sA + warp * 0.06 + vec2(0.28, 0.54)), 11.0);
-  float hDome = clamp(1.0 - hCell.x * 1.08, 0.0, 1.0);
-  float heightField = hMacro * 0.50 + hDome * 0.50;
-  heightField = remap(heightField, 0.20, 0.78, 0.0, 1.0);
+  // B: Cloud Top Height / Relief (dramatic towering cathedral peaks + undulatus stratocumulus rolls!)
+  vec2 hUv = fract(uv + sC + warp * 0.09 + vec2(0.61, 0.23));
+  float hMacro = perlinFbm2D(hUv, 5.0);
+  vec2 hCell = voronoi2D(fract(uv + sA + warp * 0.07 + vec2(0.28, 0.54)), 10.0);
+  float hDome = pow(clamp(1.0 - hCell.x * 1.12, 0.0, 1.0), 0.85);
+  // Subtle atmospheric wave rolls (undulatus) add rich 3D undulation to overcast ceilings!
+  float undulatus = sin((uv.x * 18.0 + uv.y * 7.0 + warp.x * 4.5) * 6.2831853 * 0.5) * 0.5 + 0.5;
+  float heightField = hMacro * 0.44 + hDome * 0.46 + undulatus * 0.10;
+  heightField = remap(heightField, 0.18, 0.78, 0.0, 1.0);
 
   // A: Local Cloud Type / Moisture modulation
   float typeField = perlinFbm2D(fract(uv + sB + vec2(0.83, 0.11)), 3.0);
@@ -483,7 +490,7 @@ function createWeatherBaker(
 
 /**
  * Generates the procedural 3D/2D volumetric cloud texture suite on the GPU.
- * - Desktop (`compact = false`): 128³ shape (8 MB) + 64³ detail (1 MB) + 512² weather (1 MB) ≈ 10 MB VRAM
+ * - Desktop (`compact = false`): 128³ shape (8 MB) + 96³ detail (3.4 MB, Single-mode parity!) + 1024² weather (4 MB) ≈ 15.4 MB VRAM
  * - Mobile (`compact = true`):   96³ shape (3.4 MB) + 48³ detail (0.43 MB) + 512² weather (1 MB) ≈ 4.8 MB VRAM
  */
 export function createProceduralCloudTextures(
@@ -495,7 +502,7 @@ export function createProceduralCloudTextures(
     : bake3DTextureOnGPU(renderer, SHAPE_3D_BAKE_FRAGMENT, 128, 16, 8);
   const detailTex = compact
     ? bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 48, 8, 6)
-    : bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 64, 8, 8);
+    : bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 96, 12, 8);
   const weatherBaker = createWeatherBaker(renderer, 512);
 
   return {
