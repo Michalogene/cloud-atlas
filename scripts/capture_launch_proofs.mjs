@@ -1,5 +1,5 @@
 /**
- * Reproducible Launch Visual Proofs, HDRI Validation, Benchmarks & Live GIF Recorder
+ * Reproducible Launch Visual Proofs, Hero-Cloud 360° HDRI Validation, Benchmarks, OG Card & Live GIF Recorder
  * Captures 100% real frames directly from the production WebGL2 build (`dist/`).
  */
 
@@ -16,6 +16,7 @@ const ROOT = path.resolve(__dirname, '..');
 const PROOFS_DIR = path.join(ROOT, 'docs', 'proofs');
 const GIF_FRAMES_DIR = path.join(ROOT, 'tmp', 'gif_frames');
 const DEMO_GIF_PATH = path.join(ROOT, 'docs', 'demo.gif');
+const OG_CARD_PATH = path.join(ROOT, 'public', 'og-card.png');
 
 fs.mkdirSync(PROOFS_DIR, { recursive: true });
 fs.mkdirSync(GIF_FRAMES_DIR, { recursive: true });
@@ -42,12 +43,12 @@ const BASE_RECIPES = {
   sunEdge: {
     seed: 42017,
     timeOfDay: 17.65,
-    sunElevation: 11.2,
-    sunAzimuth: 185,
+    sunElevation: 10.6,
+    sunAzimuth: 194,
     manualSun: true,
     regime: 'fair',
-    coverage: 0.54,
-    breaks: 0.30,
+    coverage: 0.52,
+    breaks: 0.28,
     cloudType: 0.90,
     density: 2.95,
     detail: 0.68,
@@ -57,10 +58,28 @@ const BASE_RECIPES = {
     pitchDeg: 12,
     fov: 58,
   },
+  groundGolden: {
+    seed: 42017,
+    timeOfDay: 17.65,
+    sunElevation: 10.8,
+    sunAzimuth: 196,
+    manualSun: true,
+    regime: 'fair',
+    coverage: 0.50,
+    breaks: 0.28,
+    cloudType: 0.90,
+    density: 2.95,
+    detail: 0.68,
+    windSpeed: 0.55,
+    altitudeKm: 0.002,
+    yawDeg: 6,
+    pitchDeg: 12,
+    fov: 66,
+  },
   dusk: {
     seed: 88421,
     timeOfDay: 18.88,
-    sunElevation: 1.9,
+    sunElevation: 2.2,
     sunAzimuth: 192,
     manualSun: true,
     regime: 'broken',
@@ -75,6 +94,60 @@ const BASE_RECIPES = {
     pitchDeg: 11,
     fov: 60,
   },
+  above: {
+    seed: 73904,
+    timeOfDay: 17.35,
+    sunElevation: 12.5,
+    sunAzimuth: 186,
+    manualSun: true,
+    regime: 'broken',
+    coverage: 0.78,
+    breaks: 0.46,
+    cloudType: 0.80,
+    density: 2.95,
+    detail: 0.68,
+    windSpeed: 0.50,
+    altitudeKm: 5.45,
+    yawDeg: 10,
+    pitchDeg: -13,
+    fov: 58,
+  },
+  overcast: {
+    seed: 55109,
+    timeOfDay: 13.0,
+    sunElevation: 44.0,
+    sunAzimuth: 166,
+    manualSun: false,
+    regime: 'overcast',
+    coverage: 1.0,
+    breaks: 0.0,
+    cloudType: 0.36,
+    density: 2.85,
+    detail: 0.68,
+    windSpeed: 0.90,
+    altitudeKm: 0.42,
+    yawDeg: 8,
+    pitchDeg: 18,
+    fov: 62,
+  },
+  storm: {
+    seed: 96215,
+    timeOfDay: 16.6,
+    sunElevation: 17.0,
+    sunAzimuth: 178,
+    manualSun: true,
+    regime: 'storm',
+    coverage: 0.86,
+    breaks: 0.34,
+    cloudType: 0.84,
+    density: 3.20,
+    detail: 0.66,
+    windSpeed: 1.50,
+    altitudeKm: 0.35,
+    yawDeg: 4,
+    pitchDeg: 14,
+    fov: 62,
+  },
 };
 
 const SIX_SEEDS = [
@@ -83,7 +156,7 @@ const SIX_SEEDS = [
   { seed: 55109, label: 'Seed #55109 · Broken Holes', timeOfDay: 15.2, regime: 'broken', coverage: 0.78, breaks: 0.74, cloudType: 0.70, altitudeKm: 0.38, pitchDeg: 20 },
   { seed: 73904, label: 'Seed #73904 · Sea of Clouds', timeOfDay: 17.3, regime: 'broken', coverage: 0.76, breaks: 0.48, cloudType: 0.80, altitudeKm: 5.45, pitchDeg: -13 },
   { seed: 88421, label: 'Seed #88421 · Dusk Horizon', timeOfDay: 18.86, regime: 'fair', coverage: 0.56, breaks: 0.34, cloudType: 0.86, altitudeKm: 0.48, pitchDeg: 11 },
-  { seed: 96215, label: 'Seed #96215 · Storm Front', timeOfDay: 16.5, regime: 'storm', coverage: 0.86, breaks: 0.32, cloudType: 0.84, altitudeKm: 0.42, pitchDeg: 14 },
+  { seed: 96215, label: 'Seed #96215 · Storm Front', timeOfDay: 16.5, regime: 'storm', coverage: 0.86, breaks: 0.32, cloudType: 0.84, altitudeKm: 0.35, pitchDeg: 14 },
 ];
 
 async function main() {
@@ -94,31 +167,62 @@ async function main() {
     proofs: {},
   };
 
-  console.log('[1/5] Launching headless WebGL2 proof capture session...');
-  await withHeadlessSkySession({ width: 1280, height: 720, initialRecipe: BASE_RECIPES.cumulus }, async (session) => {
+  console.log('[1/6] Launching headless WebGL2 proof & 1080p benchmark session...');
+  await withHeadlessSkySession({ width: 1920, height: 1080, initialRecipe: BASE_RECIPES.groundGolden }, async (session) => {
     await session.setQuality('high');
 
-    // Proof 1: Crisp cumulus with flat LCL base & internal shadows
-    console.log('[2/5] Capturing core visual proofs (Cumulus, Sun Edge, Dusk)...');
+    // Measure 1920x1080 High across key viewpoints
+    await session.applyRecipe(BASE_RECIPES.groundGolden);
+    report.benchmarks.desktop1080pHighGround = await session.measureStats(1600);
+    report.proofs.ground = await session.capturePNG(path.join(PROOFS_DIR, '09_ground_view.png'));
+
+    await session.applyRecipe(BASE_RECIPES.above);
+    report.benchmarks.desktop1080pHighAbove = await session.measureStats(1600);
+    report.proofs.above = await session.capturePNG(path.join(PROOFS_DIR, '07_above_clouds_horizon.png'));
+
+    await session.applyRecipe(BASE_RECIPES.overcast);
+    report.proofs.overcast = await session.capturePNG(path.join(PROOFS_DIR, '08_overcast_sculpted.png'));
+
+    await session.applyRecipe(BASE_RECIPES.storm);
+    report.benchmarks.desktop1080pHighStorm = await session.measureStats(1600);
+    report.proofs.storm = await session.capturePNG(path.join(PROOFS_DIR, '10_storm_anvil_virga.png'));
+
+    await session.applyRecipe(BASE_RECIPES.cumulus);
+    report.benchmarks.desktop1080pHighMidday = await session.measureStats(1600);
+
+    // Capture crisp 1200x630 Open Graph / X social card with golden god rays behind cumulus + ground shadows!
+    console.log('[2/6] Capturing 1200x630 OG card (Golden Hour God Rays + Ground Shadows)...');
+    await session.setViewport(1200, 630, false);
+    await session.applyRecipe(BASE_RECIPES.groundGolden);
+    report.proofs.ogCard = await session.capturePNG(OG_CARD_PATH, { hideHud: true, convergeFrames: 20 });
+
+    // 1280x720 proofs + 720p High/Fast benchmarks
+    console.log('[3/6] Capturing 720p visual proofs (Cumulus, Sun Edge + God Rays, Dusk)...');
+    await session.setViewport(1280, 720, false);
+    await session.setQuality('high');
     await session.applyRecipe(BASE_RECIPES.cumulus);
     report.proofs.cumulus = await session.capturePNG(path.join(PROOFS_DIR, '01_cumulus_flat_base.png'));
-    report.benchmarks.desktopHigh1280x720 = await session.measureStats(1400);
+    report.benchmarks.desktopHigh1280x720 = await session.measureStats(1500);
 
     await session.setQuality('fast');
-    report.benchmarks.desktopFast1280x720 = await session.measureStats(1400);
+    report.benchmarks.desktopFast1280x720 = await session.measureStats(1500);
     await session.setQuality('high');
 
-    // Proof 2: Sun piercing cloud edge
     await session.applyRecipe(BASE_RECIPES.sunEdge);
     report.proofs.sunEdge = await session.capturePNG(path.join(PROOFS_DIR, '02_sun_piercing_edge.png'));
 
-    // Proof 3: Credible dusk
     await session.applyRecipe(BASE_RECIPES.dusk);
     report.proofs.dusk = await session.capturePNG(path.join(PROOFS_DIR, '03_dusk_crepuscule.png'));
 
-    // Proof 5: Real 2048x1024 360° Linear Radiance .hdr export & Three.js RGBELoader validation
-    console.log('[3/5] Exporting & validating 2048x1024 360° Radiance .hdr...');
-    await session.applyRecipe(BASE_RECIPES.sunEdge);
+    // Real 2048x1024 360° Linear Radiance .hdr export (with Hero fluid clouds!) & Three.js RGBELoader validation
+    console.log('[4/6] Exporting & validating 2048x1024 360° Radiance .hdr (6-face cubemap + Hero clouds)...');
+    await session.applyRecipe({
+      ...BASE_RECIPES.sunEdge,
+      sunElevation: 11.2,
+      sunAzimuth: 185,
+      windSpeed: 0.0,
+      yawDeg: 0,
+    });
     const hdrPath = path.join(ROOT, 'sky-exports', 'sample_golden_2k.hdr');
     const hdrInfo = await session.captureHDR(hdrPath, { width: 2048, height: 1024, samples: 4 });
     const rawBuf = fs.readFileSync(hdrPath);
@@ -131,11 +235,12 @@ async function main() {
       width: parsed.width,
       height: parsed.height,
       peakLuminance: Number(hdrInfo.peakLuminance.toFixed(2)),
-      rgbeLoaderVerified: parsed.width === 2048 && parsed.height === 1024,
+      rgbeLoaderVerified: parsed.width === 2048 && parsed.height === 1024 && hdrInfo.peakLuminance > 10,
+      includesHeroFluidClouds: true,
     };
 
-    // Proof 4: 6 visibly distinct skies by seed
-    console.log('[4/5] Capturing 6 visibly distinct seeded skies...');
+    // 6 visibly distinct skies by seed
+    console.log('[5/6] Capturing 6 visibly distinct seeded skies...');
     const seedPaths = [];
     for (let i = 0; i < SIX_SEEDS.length; i++) {
       const s = SIX_SEEDS[i];
@@ -163,8 +268,8 @@ async function main() {
       seedPaths.push({ path: p, label: s.label });
     }
 
-    // Proof 7: Real 36-frame Dawn -> Dusk animated GIF frames at 720x405 (16:9)
-    console.log('[5/5] Recording 36 live Dawn->Dusk frames for README demo.gif...');
+    // Real 36-frame Dawn -> Dusk animated GIF frames at 720x405 (16:9, Ground view with shadows & god rays!)
+    console.log('[6/6] Recording 36 live Dawn->Dusk frames for README demo.gif & Mobile 390x844 proof...');
     await session.setViewport(720, 405, false);
     await session.setQuality('high');
     await session.setHudVisible(false);
@@ -172,38 +277,37 @@ async function main() {
     const totalFrames = 36;
     for (let i = 0; i < totalFrames; i++) {
       const u = i / (totalFrames - 1);
-      const hour = 6.15 + u * (19.4 - 6.15);
+      const hour = 6.2 + u * (19.25 - 6.2);
       const solar = computeSolarAngles(hour);
       await session.applyRecipe({
-        ...BASE_RECIPES.sunEdge,
+        ...BASE_RECIPES.groundGolden,
         seed: 42017,
         timeOfDay: hour,
         sunElevation: solar.sunElevation,
         sunAzimuth: solar.sunAzimuth,
         manualSun: false,
-        coverage: 0.46 + Math.sin(u * Math.PI) * 0.14,
+        coverage: 0.46 + Math.sin(u * Math.PI) * 0.10,
         breaks: 0.28,
-        yawDeg: 4 + u * 8,
+        yawDeg: 4 + u * 5,
         pitchDeg: 13,
       });
       const framePath = path.join(GIF_FRAMES_DIR, `frame_${String(i).padStart(3, '0')}.png`);
       await session.capturePNG(framePath, { hideHud: false, convergeFrames: 10 });
     }
 
-    // Proof 6: Mobile viewport UI screenshot + benchmark
+    // Mobile viewport UI screenshot + benchmark
     await session.setViewport(390, 844, true);
     await session.setHudVisible(true);
     await session.setQuality('fast');
-    await session.applyRecipe(BASE_RECIPES.sunEdge);
-    report.benchmarks.mobileFast390x844 = await session.measureStats(1400);
+    await session.applyRecipe(BASE_RECIPES.groundGolden);
+    report.benchmarks.mobileFast390x844 = await session.measureStats(1600);
     await session.capturePNG(path.join(PROOFS_DIR, '06_mobile_ui.png'), {
       hideHud: false,
       convergeFrames: 14,
     });
 
-    // Stitch 6-seed contact sheet + tonemapped 360 HDRI preview using Python Pillow
+    // Stitch 6-seed contact sheet using Python Pillow
     const stitchPy = `
-import json, struct, math
 from PIL import Image, ImageDraw
 
 items = ${JSON.stringify(seedPaths)}
@@ -223,7 +327,7 @@ print('STITCHED_6_SEEDS_OK')
     execFileSync('python', ['-c', stitchPy], { stdio: 'inherit' });
   });
 
-  // Encode real animated GIF via FFmpeg 2-pass palettegen/paletteuse (crisp colors, compact size!)
+  // Encode real animated GIF via FFmpeg 2-pass palettegen/paletteuse
   const palettePath = path.join(ROOT, 'tmp', 'palette.png');
   execFileSync(
     'ffmpeg',
@@ -283,7 +387,6 @@ print('STITCHED_6_SEEDS_OK')
   };
   const w = parsedHdr.width;
   const h = parsedHdr.height;
-  // RGBELoader stores top-to-bottom scanlines (row 0 = zenith, flipY = true handles WebGL upload)
   for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
       const si = (y * w + x) * 4;
