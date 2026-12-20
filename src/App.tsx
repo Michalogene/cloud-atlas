@@ -110,7 +110,7 @@ function buildInitialState(): {
     quality: isMobile ? 'fast' : 'high',
     resolutionScale: 1.0,
     cameraMode: 'orbit',
-    turntable: false,
+    turntable: !hasUrlParams && initialMode === 'single',
   };
 
   return { params, initialRecipe: recipe, hasUrlParams, initialVolumeId, isMobile };
@@ -218,6 +218,7 @@ const IconClose = () => (
 
 interface SkyFactoryBridge {
   applyRecipe: (recipe: SkyRecipe) => void;
+  setSingleMode: (volumeId?: string, preset?: WeatherPresetId) => void;
   waitForReady: () => Promise<boolean>;
   setQuality: (q: QualityPreset) => void;
   setHudVisible: (visible: boolean) => void;
@@ -466,6 +467,23 @@ function App() {
         },
         setQuality: (q: QualityPreset) => {
           setParams((prev) => ({ ...prev, quality: q }));
+        },
+        setSingleMode: (volumeId?: string, preset?: WeatherPresetId) => {
+          stopSweep();
+          setShowSunHint(false);
+          if (volumeId) setActiveVolumeId(volumeId);
+          setParams((prev) => {
+            const nextPreset = preset ?? prev.preset;
+            const look = WEATHER_PRESETS[nextPreset];
+            return {
+              ...prev,
+              viewMode: 'single',
+              turntable: false,
+              preset: nextPreset,
+              sunElevation: preset ? look.sunElevation : prev.sunElevation,
+              sunAzimuth: preset ? look.sunAzimuth : prev.sunAzimuth,
+            };
+          });
         },
         waitForReady: () => engine.waitForHeroClouds(),
         setHudVisible: (visible: boolean) => {
@@ -882,6 +900,9 @@ function App() {
         className={`atlas-canvas ${sunUi.dragging ? 'is-grabbing' : ''}`}
         onPointerDown={() => {
           if (sweeping) stopSweep();
+          if (params.viewMode === 'single' && params.turntable) {
+            setParams((p) => ({ ...p, turntable: false }));
+          }
           if (exportOpen) setExportOpen(false);
         }}
       />
@@ -919,20 +940,20 @@ function App() {
             <button
               type="button"
               role="tab"
-              aria-selected={params.viewMode === 'skyscape'}
-              className={`mode-btn ${params.viewMode === 'skyscape' ? 'is-active' : ''}`}
-              onClick={() => setViewMode('skyscape')}
-            >
-              Sky
-            </button>
-            <button
-              type="button"
-              role="tab"
               aria-selected={params.viewMode === 'single'}
               className={`mode-btn ${params.viewMode === 'single' ? 'is-active' : ''}`}
               onClick={() => setViewMode('single')}
             >
               Cloud
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={params.viewMode === 'skyscape'}
+              className={`mode-btn ${params.viewMode === 'skyscape' ? 'is-active' : ''}`}
+              onClick={() => setViewMode('skyscape')}
+            >
+              Sky
             </button>
           </div>
         </div>

@@ -515,7 +515,9 @@ export class CloudEngine {
       this.isCompactMobile
     );
     this.heroCloudField.syncSeedAndRegime(initialParams.seed, initialParams.weatherRegime);
-    void this.heroCloudField.preloadCore();
+    if (initialParams.viewMode === 'skyscape') {
+      void this.heroCloudField.preloadCore();
+    }
     this.currentSkyAtm = evaluateWeatherAtmosphere({
       regime: initialParams.weatherRegime,
       timeOfDay: initialParams.timeOfDay,
@@ -1214,6 +1216,7 @@ export class CloudEngine {
     if (prevViewMode !== next.viewMode) {
       this.historyValid = false;
       if (next.viewMode === 'skyscape') {
+        void this.heroCloudField.preloadCore();
         this.camera.near = 0.001;
         this.camera.far = 600.0;
         this.camera.fov = this.skyscapeFov;

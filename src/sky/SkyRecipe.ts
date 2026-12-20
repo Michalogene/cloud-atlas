@@ -237,8 +237,16 @@ export function decodeRecipeFromSearch(search: string): {
   const raw = search.startsWith('?') || search.startsWith('#') ? search.slice(1) : search;
   const sp = new URLSearchParams(raw);
   const modeParam = sp.get('mode');
-  const initialMode: 'skyscape' | 'single' =
-    modeParam === 'cloud' || modeParam === 'single' || sp.has('vol') ? 'single' : 'skyscape';
+  const skyOnlyKeys = ['seed', 'time', 'preset', 'regime', 'cov', 'brk', 'type', 'alt', 'wind'];
+  const hasSkyParams = skyOnlyKeys.some((k) => sp.has(k));
+  let initialMode: 'skyscape' | 'single' = 'single';
+  if (modeParam === 'sky' || modeParam === 'skyscape') {
+    initialMode = 'skyscape';
+  } else if (modeParam === 'cloud' || modeParam === 'single' || sp.has('vol')) {
+    initialMode = 'single';
+  } else if (hasSkyParams) {
+    initialMode = 'skyscape';
+  }
   const initialVolumeId = sp.get('vol');
 
   const keys = ['mode', 'vol', 'seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch'];
