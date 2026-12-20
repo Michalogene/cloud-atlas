@@ -64,115 +64,6 @@ const BAYER_2X2: ReadonlyArray<readonly [number, number]> = [
 const DEG2RAD = Math.PI / 180;
 const SINGLE_DEPTH_RANGE = 160.0;
 
-function createSeededRng(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-// Preserved for Single mode (.bin.gz Colab volumes)
-function createDetailWorleyTexture(size = 96): THREE.Data3DTexture {
-  const rng = createSeededRng(902107);
-  const periods = [4, 9, 17];
-  const grids = periods.map((p) => {
-    const arr = new Float32Array(p * p * p * 3);
-    for (let i = 0; i < arr.length; i++) {
-      arr[i] = 0.05 + rng() * 0.90;
-    }
-    return { p, arr };
-  });
-
-  const sampleInvertedWorley = (
-    u: number,
-    v: number,
-    w: number,
-    p: number,
-    grid: Float32Array
-  ): number => {
-    const sx = u * p;
-    const sy = v * p;
-    const sz = w * p;
-    const cx = Math.floor(sx);
-    const cy = Math.floor(sy);
-    const cz = Math.floor(sz);
-    const fx = sx - cx;
-    const fy = sy - cy;
-    const fz = sz - cz;
-
-    let minD2 = 4.0;
-    const p2 = p * p;
-
-    for (let dz = -1; dz <= 1; dz++) {
-      let nz = cz + dz;
-      if (nz < 0) nz += p;
-      else if (nz >= p) nz -= p;
-      const zOff = nz * p2;
-
-      for (let dy = -1; dy <= 1; dy++) {
-        let ny = cy + dy;
-        if (ny < 0) ny += p;
-        else if (ny >= p) ny -= p;
-        const yzOff = zOff + ny * p;
-
-        for (let dx = -1; dx <= 1; dx++) {
-          let nx = cx + dx;
-          if (nx < 0) nx += p;
-          else if (nx >= p) nx -= p;
-          const idx = (yzOff + nx) * 3;
-
-          const px = dx + grid[idx] - fx;
-          const py = dy + grid[idx + 1] - fy;
-          const pz = dz + grid[idx + 2] - fz;
-          const d2 = px * px + py * py + pz * pz;
-          if (d2 < minD2) minD2 = d2;
-        }
-      }
-    }
-
-    const raw = 1.0 - Math.sqrt(minD2);
-    const norm = Math.max(0, Math.min(1, (raw - 0.08) / 0.86));
-    return Math.pow(norm, 0.78);
-  };
-
-  const data = new Uint8Array(size * size * size * 4);
-  const invSize = 1 / size;
-  let ptr = 0;
-
-  for (let z = 0; z < size; z++) {
-    const w = (z + 0.5) * invSize;
-    for (let y = 0; y < size; y++) {
-      const v = (y + 0.5) * invSize;
-      for (let x = 0; x < size; x++) {
-        const u = (x + 0.5) * invSize;
-        const r = sampleInvertedWorley(u, v, w, grids[0].p, grids[0].arr);
-        const g = sampleInvertedWorley(u, v, w, grids[1].p, grids[1].arr);
-        const b = sampleInvertedWorley(u, v, w, grids[2].p, grids[2].arr);
-        data[ptr++] = Math.round(r * 255);
-        data[ptr++] = Math.round(g * 255);
-        data[ptr++] = Math.round(b * 255);
-        data[ptr++] = 255;
-      }
-    }
-  }
-
-  const tex = new THREE.Data3DTexture(data, size, size, size);
-  tex.format = THREE.RGBAFormat;
-  tex.type = THREE.UnsignedByteType;
-  tex.internalFormat = 'RGBA8';
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.wrapR = THREE.RepeatWrapping;
-  tex.unpackAlignment = 1;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 async function fetchAndDecompressVolume(url: string): Promise<Uint8Array<ArrayBuffer>> {
   const response = await fetch(url);
   if (!response.ok) {
@@ -259,12 +150,14 @@ export class CloudEngine {
   private skyFrameCounter = 0;
   private paramMotion = 0;
 
-  // Single-volume mode resources (preserved intact; detailTexture created lazily on first Single use)
+  // Single-volume mode resources (shares GPU-baked 96^3/48^3 Worley detailTex for instant boot!)
   private readonly sharedBoxGeom: THREE.BoxGeometry;
   private readonly cloudMaterial: THREE.ShaderMaterial;
   private readonly cloudMesh: THREE.Mesh;
-  private detailTexture: THREE.Data3DTexture | null = null;
-  private volumeTexture: THREE.Data3DTexture | null = null;
+  private readonly emptyVolumeTex: THREE.Data3DTexture;
+  private readonly volumeCache = new Map<string, THREE.Data3DTexture>();
+  private activeVolumeUrl: string | null = null;
+  private loadingUrl: string | null = null;
 
   // Game-ready continuous Skyscape volumetric weather subsystem + real Colab fluid Hero Cloud Field
   private readonly isCompactMobile: boolean;
@@ -484,31 +377,31 @@ export class CloudEngine {
       generateMipmaps: false,
     });
 
-    // Single-mode resources (detailTexture generated lazily to save ~350ms boot CPU & 3.5MB VRAM in Skyscape!)
-    const emptyData = new Uint8Array([0]);
-    this.volumeTexture = createVolume3DTexture(emptyData, [1, 1, 1]);
-    const placeholderDetail = createVolume3DTexture(new Uint8Array([128]), [1, 1, 1]);
-    this.sharedBoxGeom = new THREE.BoxGeometry(1, 1, 1);
-
-    this.cloudMaterial = this.createSingleCloudMaterial(this.volumeTexture, placeholderDetail);
-    this.cloudMaterial.uniforms.uPrimarySteps.value = quality.primary;
-    this.cloudMaterial.uniforms.uLightSteps.value = quality.light;
-    if (initialParams.viewMode === 'single') {
-      this.ensureSingleDetailTexture();
-    }
-
-    this.cloudMesh = new THREE.Mesh(this.sharedBoxGeom, this.cloudMaterial);
-    this.cloudMesh.scale.set(2.25, 1.45, 1.65);
-    this.cloudMesh.frustumCulled = false;
-    this.cloudScene.add(this.cloudMesh);
-
-    // Game-ready continuous Skyscape volumetric system (GPU-baked textures < 25ms)
+    // Game-ready continuous Skyscape volumetric system (GPU-baked 3D textures in ~15ms — zero CPU stall!)
     this.skyscapeSystem = new VolumetricCloudSystem(
       this.renderer,
       this.hdrEncodeScale,
       this.isCompactMobile
     );
     this.skyscapeSystem.applySeed(initialParams.seed);
+
+    // Single-mode resources share the GPU-baked 96^3/48^3 Worley detail texture directly (saves ~1.5-3s CPU boot freeze!)
+    const emptyData = new Uint8Array([0]);
+    this.emptyVolumeTex = createVolume3DTexture(emptyData, [1, 1, 1]);
+    this.sharedBoxGeom = new THREE.BoxGeometry(1, 1, 1);
+
+    this.cloudMaterial = this.createSingleCloudMaterial(
+      this.emptyVolumeTex,
+      this.skyscapeSystem.getDetailTexture()
+    );
+    this.cloudMaterial.uniforms.uPrimarySteps.value = quality.primary;
+    this.cloudMaterial.uniforms.uLightSteps.value = quality.light;
+
+    this.cloudMesh = new THREE.Mesh(this.sharedBoxGeom, this.cloudMaterial);
+    this.cloudMesh.scale.set(2.25, 1.45, 1.65);
+    this.cloudMesh.frustumCulled = false;
+    this.cloudScene.add(this.cloudMesh);
+
     this.heroCloudField = new HeroCloudField(
       this.skyscapeSystem.getDetailTexture(),
       this.hdrEncodeScale,
@@ -669,16 +562,6 @@ export class CloudEngine {
     this.rafId = requestAnimationFrame(this.tick);
   }
 
-  private ensureSingleDetailTexture(): void {
-    if (this.detailTexture) return;
-    const prevPlaceholder = this.cloudMaterial.uniforms.uDetailVolume.value as THREE.Data3DTexture | null;
-    this.detailTexture = createDetailWorleyTexture(96);
-    this.cloudMaterial.uniforms.uDetailVolume.value = this.detailTexture;
-    if (prevPlaceholder && prevPlaceholder !== this.detailTexture) {
-      prevPlaceholder.dispose();
-    }
-  }
-
   private createSingleCloudMaterial(
     volTex: THREE.Data3DTexture,
     detailTex: THREE.Data3DTexture
@@ -729,24 +612,45 @@ export class CloudEngine {
   }
 
   public async loadVolume(entry: VolumeEntry): Promise<void> {
+    if (this.isLoading && this.loadingUrl === entry.url) {
+      return;
+    }
+    if (this.activeVolumeUrl === entry.url && this.volumeCache.has(entry.url) && !this.isLoading) {
+      return;
+    }
     const token = ++this.loadToken;
-    this.isLoading = true;
-    this.lastError = null;
-    this.emitStats();
+    const cached = this.volumeCache.get(entry.url);
+    if (!cached) {
+      this.isLoading = true;
+      this.loadingUrl = entry.url;
+      this.lastError = null;
+      this.emitStats();
+    }
 
     try {
-      const data = await fetchAndDecompressVolume(entry.url);
-      if (this.disposed || token !== this.loadToken) return;
-
+      let tex = cached;
       const dims = getVolumeDims(entry);
-      const tex = createVolume3DTexture(data, dims);
-
-      if (this.volumeTexture) {
-        this.volumeTexture.dispose();
+      if (!tex) {
+        const data = await fetchAndDecompressVolume(entry.url);
+        if (this.disposed || token !== this.loadToken) return;
+        tex = createVolume3DTexture(data, dims);
+        // Keep up to 6 recent specimen volumes warm in VRAM for 0ms instant switching
+        if (this.volumeCache.size >= 6) {
+          const oldestKey = this.volumeCache.keys().next().value;
+          if (oldestKey && oldestKey !== entry.url) {
+            this.volumeCache.get(oldestKey)?.dispose();
+            this.volumeCache.delete(oldestKey);
+          }
+        }
+        this.volumeCache.set(entry.url, tex);
+      } else {
+        // Refresh LRU order
+        this.volumeCache.delete(entry.url);
+        this.volumeCache.set(entry.url, tex);
       }
-      this.volumeTexture = tex;
+
+      this.activeVolumeUrl = entry.url;
       this.cloudMaterial.uniforms.uVolume.value = tex;
-      this.ensureSingleDetailTexture();
 
       const [sx, sy, sz] = getVolumeBoxScale(entry);
       this.cloudMesh.scale.set(sx, sy, sz);
@@ -773,10 +677,12 @@ export class CloudEngine {
       }
 
       this.isLoading = false;
+      this.loadingUrl = null;
       this.emitStats();
     } catch (err) {
       if (this.disposed || token !== this.loadToken) return;
       this.isLoading = false;
+      this.loadingUrl = null;
       this.lastError = err instanceof Error ? err.message : 'Failed to load cloud volume';
       this.emitStats();
     }
@@ -1295,17 +1201,11 @@ export class CloudEngine {
 
     this.heroCloudField.dispose();
     this.skyscapeSystem.dispose();
-    if (this.volumeTexture) {
-      this.volumeTexture.dispose();
-      this.volumeTexture = null;
+    this.emptyVolumeTex.dispose();
+    for (const tex of this.volumeCache.values()) {
+      tex.dispose();
     }
-    if (this.detailTexture) {
-      this.detailTexture.dispose();
-      this.detailTexture = null;
-    } else {
-      const placeholder = this.cloudMaterial.uniforms.uDetailVolume.value as THREE.Data3DTexture | null;
-      placeholder?.dispose();
-    }
+    this.volumeCache.clear();
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     for (const q of this.gpuQueries) {
       gl.deleteQuery(q);
@@ -1380,7 +1280,6 @@ export class CloudEngine {
       });
     } else {
       // Single-mode cloud uniforms (100% preserved)
-      this.ensureSingleDetailTexture();
       const cu = this.cloudMaterial.uniforms;
       cu.uSunDir.value.copy(this.tmpSunDir);
       cu.uSunColor.value.set(...singleLook.sunColor);

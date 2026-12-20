@@ -65,6 +65,31 @@ const SPECIMEN_ARCHETYPES: ArchetypeGroup[] = [
   { key: 'lenticularis', label: 'Lenticular', prefix: 'lenticularis_' },
 ];
 
+// Embedded default specimen metadata so the preloaded hero cloud renders immediately
+// without waiting for the manifest.json network round-trip!
+const DEFAULT_BOOT_VOLUME: VolumeEntry = {
+  id: 'cumulus_congestus_01',
+  name: 'Cumulus Congestus I',
+  category: 'Cumulus',
+  url: './volumes/cumulus_congestus_01.bin.gz',
+  dims: [240, 224, 176],
+  resolution: [240, 224, 176],
+  boxScale: [2.15, 1.85, 1.55],
+  bounds: [2.15, 1.85, 1.55],
+  format: 'uint8-gzip',
+  defaultDensity: 3.15,
+  shaderProfile: {
+    erosionStrength: 0.42,
+    detailFreq: 1.15,
+    wispyShear: 0.0,
+    density: 3.15,
+    defaultPreset: 'midday',
+    cameraDistance: 2.65,
+    cameraElevation: -6,
+    cameraAzimuth: 24,
+  },
+};
+
 function detectIsMobile(): boolean {
   if (typeof window === 'undefined') return false;
   return (
@@ -245,8 +270,12 @@ function App() {
   const manifestFetchedRef = useRef(false);
 
   const [isMobile, setIsMobile] = useState(boot.isMobile);
-  const [volumes, setVolumes] = useState<VolumeEntry[]>([]);
-  const [activeVolumeId, setActiveVolumeId] = useState<string>(boot.initialVolumeId ?? '');
+  const [volumes, setVolumes] = useState<VolumeEntry[]>(() =>
+    boot.params.viewMode === 'single' && !boot.initialVolumeId ? [DEFAULT_BOOT_VOLUME] : []
+  );
+  const [activeVolumeId, setActiveVolumeId] = useState<string>(
+    boot.initialVolumeId ?? (boot.params.viewMode === 'single' ? DEFAULT_BOOT_VOLUME.id : '')
+  );
   const [params, setParams] = useState<RenderParams>(boot.params);
   const [seedInput, setSeedInput] = useState<string>(String(boot.params.seed));
   const [activeAltitude, setActiveAltitude] = useState<AltitudePresetId>(() => {
