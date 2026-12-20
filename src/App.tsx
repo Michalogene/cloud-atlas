@@ -41,6 +41,7 @@ import {
 } from './export/SkyExporter';
 import './styles.css';
 
+const GITHUB_REPO_URL = 'https://github.com/Michalogene/cloud-atlas';
 const PRESET_ORDER: WeatherPresetId[] = ['midday', 'golden', 'overcast', 'storm'];
 const REGIME_ORDER: WeatherRegime[] = ['fair', 'broken', 'overcast', 'storm'];
 const ALTITUDE_ORDER: AltitudePresetId[] = ['ground', 'below', 'inside', 'above'];
@@ -238,6 +239,12 @@ const IconSpin = () => (
 const IconClose = () => (
   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
     <path d="M18 6 6 18M6 6l12 12" />
+  </svg>
+);
+
+const IconGitHub = () => (
+  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M12 1.5C6.2 1.5 1.5 6.2 1.5 12c0 4.64 3.01 8.58 7.18 9.97.52.1.72-.23.72-.5 0-.25-.01-1.08-.01-1.96-2.92.63-3.54-1.24-3.54-1.24-.48-1.21-1.16-1.53-1.16-1.53-.95-.65.07-.64.07-.64 1.05.07 1.61 1.08 1.61 1.08.94 1.6 2.46 1.14 3.06.87.09-.68.37-1.14.67-1.4-2.33-.26-4.78-1.17-4.78-5.19 0-1.15.41-2.08 1.08-2.82-.11-.27-.47-1.33.1-2.78 0 0 .88-.28 2.89 1.08a10.04 10.04 0 0 1 5.26 0c2-1.36 2.88-1.08 2.88-1.08.58 1.45.22 2.51.11 2.78.67.74 1.08 1.67 1.08 2.82 0 4.03-2.46 4.92-4.8 5.18.38.33.72.97.72 1.96 0 1.41-.01 2.55-.01 2.9 0 .28.19.61.73.5A10.5 10.5 0 0 0 22.5 12c0-5.8-4.7-10.5-10.5-10.5Z" />
   </svg>
 );
 
@@ -991,6 +998,19 @@ function App() {
           {exportStatus && (
             <span className="status-pill glass mono">{exportStatus}</span>
           )}
+
+          <a
+            href={GITHUB_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="github-pill glass"
+            title="Open Source on GitHub — MIT License · 100% local in WebGL2"
+            aria-label="View Cloud Atlas on GitHub (Open Source, MIT License)"
+          >
+            <IconGitHub />
+            <span className="github-label">Open Source</span>
+            <span className="github-meta mono">MIT</span>
+          </a>
 
           <div className="export-anchor">
             <button
