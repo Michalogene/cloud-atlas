@@ -1,4 +1,6 @@
-﻿const SHARED_MATH_GLSL = /* glsl */ `
+﻿import { COMPOSITE_SKY_AND_CIRRUS_GLSL, PHYSICAL_ATMOSPHERE_GLSL } from './atmosphereGLSL';
+
+const SHARED_MATH_GLSL = /* glsl */ `
 const float PI = 3.14159265359;
 
 // Interleaved Gradient Noise (Jorge Jimenez) â€” 8-bit anti-banding dither
@@ -83,7 +85,7 @@ void main() {
     vec2 inBounds = step(vec2(0.001), sampleUv) * step(sampleUv, vec2(0.999));
     if (inBounds.x * inBounds.y > 0.5) {
       float sampleT = texture(uCloudTex, sampleUv).a;
-      float gap = smoothstep(0.14, 0.94, sampleT);
+      float gap = smoothstep(0.08, 0.96, sampleT);
       // Cumulative cloud shadow attenuation along the radial line from sun to pixel
       beamTrans *= mix(0.78, 1.0, gap);
       float dSun = length((uSunScreenUv - sampleUv) * aspectVec);
@@ -239,6 +241,7 @@ uniform float uLinearHdrExport;
 uniform float uSampleWeight;
 
 ${SHARED_MATH_GLSL}
+${PHYSICAL_ATMOSPHERE_GLSL}
 
 float noise2(vec2 p) {
   vec2 i = floor(p);
@@ -262,6 +265,8 @@ float fbm2(vec2 p) {
   }
   return v;
 }
+
+${COMPOSITE_SKY_AND_CIRRUS_GLSL}
 
 float organicCirrus(vec2 skyPlane) {
   vec2 p = skyPlane * 0.42 + vec2(1.7, -2.3);
@@ -450,134 +455,187 @@ float sampleWeatherCloudShadow(vec2 worldXZ) {
   return mix(1.16, shadowMin, smoothstep(0.14, 0.76, cloudCover));
 }
 
-// Atmospheric player-level Ground landscape (activates smoothly below 130 m; 0 cost in flight!)
-// Renders two sunlit horizon mountain/hill silhouettes + 3D perspective rolling plain with real-scale relief & cloud shadows.
+// All-Altitude Physically-Lit Procedural Earth Surface & Horizon Mountains (Skyscape mode)
+// Uses hardware-filtered uWeatherTex (0 fbm2 ALU loops -> instant FXC compile + crisp multi-scale terrain!)
+// Seamless across Ground (2 m, S8) -> Below (320 m, S1-S4/S7) -> Inside (2.65 km, S6) -> Above (5.45 km, S5)!
 vec4 computeGroundLandscapeHDR(vec3 rd, float camAlt) {
-  float groundPresence = 1.0 - smoothstep(0.018, 0.13, camAlt);
-  if (groundPresence <= 0.001) return vec4(0.0);
-
-  float horizonRef = -sqrt(max(0.0, 2.0 * 6371.0 * camAlt + camAlt * camAlt)) / (6371.0 + camAlt);
+  float horizonRef = -sqrt(max(0.0, 2.0 * ATMO_EARTH_R * camAlt + camAlt * camAlt)) / (ATMO_EARTH_R + camAlt);
   float elev = rd.y - horizonRef;
-  // Early-out for upper sky pixels (> 5 deg above horizon)
-  if (elev > 0.088) return vec4(0.0);
+  if (elev > 0.072) return vec4(0.0);
+
+  float mtnPresence = 1.0 - smoothstep(0.18, 0.95, camAlt);
+  float groundDetailWeight = 1.0 - smoothstep(0.012, 0.16, camAlt);
+
+  vec2 hitEarth = atmoIntersectShell(camAlt, rd, 0.0);
+  bool hitsEarth = (hitEarth.x > 0.0);
+  if (!hitsEarth && mtnPresence <= 0.002) return vec4(0.0);
 
   float sunY = uSunDir.y;
-  float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.22, sunY), 0.0, 1.0);
-  float duskFactor = clamp(smoothstep(-0.08, 0.005, sunY) * (1.0 - smoothstep(0.025, 0.095, sunY)), 0.0, 1.0);
-  float twilightFactor = clamp(1.0 - smoothstep(-0.13, 0.01, sunY), 0.0, 1.0);
-  float sunDaylight = smoothstep(-0.08, 0.08, sunY);
-  float cosSun = dot(rd, uSunDir);
+  float sunDaylight = smoothstep(-0.08, 0.06, sunY);
+  float sunVis = (1.0 - uOvercast * 0.86) * (1.0 - uStorminess * 0.52) * smoothstep(-0.04, 0.025, sunY);
+  vec3 sunT = evalSunTransmittance(0.15, sunY, uTurbidity * (1.0 + 0.55 * uOvercast + 0.35 * uStorminess));
+  vec3 sunDirectCol = sunT * vec3(4.9, 4.7, 4.4) * sunVis;
 
-  vec3 horizonCol = mix(uSkyHorizon, vec3(1.18, 0.34, 0.11), sunsetFactor * 0.55 * (1.0 - uOvercast));
-  horizonCol = mix(horizonCol, vec3(1.32, 0.26, 0.11), duskFactor * 0.48 * (1.0 - uOvercast));
-  horizonCol = mix(horizonCol, vec3(0.045, 0.062, 0.135), twilightFactor * 0.80);
-  vec3 sunTint = mix(uSunColor, vec3(1.0, 0.36, 0.12), sunsetFactor * 0.78 * (1.0 - uOvercast));
-  float sunVis = (1.0 - uOvercast * 0.85) * smoothstep(-0.09, 0.02, sunY);
+  float dayLift = smoothstep(-0.08, 0.28, sunY);
+  float goldenW = smoothstep(-0.02, 0.14, sunY) * (1.0 - smoothstep(0.20, 0.42, sunY));
+  vec3 skyAmb = mix(vec3(0.022, 0.042, 0.105), vec3(0.24, 0.38, 0.62), dayLift);
+  skyAmb += vec3(0.12, 0.06, 0.015) * goldenW * (1.0 - uOvercast * 0.85);
+  vec3 ovAmb = mix(vec3(0.26, 0.30, 0.35), vec3(0.075, 0.10, 0.145), uStorminess) * (0.15 + 0.85 * dayLift);
+  skyAmb = mix(skyAmb, ovAmb, clamp(uOvercast * 0.84 + uStorminess * 0.55, 0.0, 0.92));
 
-  vec2 hDir = normalize(rd.xz + vec2(1e-5, 0.0));
-  vec2 hTang = vec2(-hDir.y, hDir.x);
+  // Track surface lit radiance + distance ONCE so aerial perspective is evaluated only ONCE per pixel!
+  vec3 litSurface = vec3(0.0);
+  float surfaceDistKm = 28.0;
+  float alpha = 0.0;
 
-  // Two-layer parallax horizon relief with directional slope shading
-  float farP = sampleRidgeProfile(hDir, 2.2, vec2(1.4, -2.2));
-  float farP2 = sampleRidgeProfile(normalize(hDir + hTang * 0.018), 2.2, vec2(1.4, -2.2));
-  float farSlope = clamp((farP2 - farP) * 18.0 * dot(hTang, uSunDir.xz), -1.0, 1.0);
+  // 1. Distant Alpine Mountain Ranges along Horizon (Ground & Below altitudes)
+  if (mtnPresence > 0.002 && elev < 0.068) {
+    vec2 hDir = normalize(rd.xz + vec2(1e-5, 0.0));
+    vec2 hTang = vec2(-hDir.y, hDir.x);
 
-  float nearP = sampleRidgeProfile(hDir, 3.8, vec2(-3.8, 2.9));
-  float nearP2 = sampleRidgeProfile(normalize(hDir + hTang * 0.015), 3.8, vec2(-3.8, 2.9));
-  float nearSlope = clamp((nearP2 - nearP) * 20.0 * dot(hTang, uSunDir.xz), -1.0, 1.0);
+    float farP = evalRidgeHeightSmooth(hDir, 2.3, vec2(1.4, -2.2));
+    float farP2 = evalRidgeHeightSmooth(normalize(hDir + hTang * 0.014), 2.3, vec2(1.4, -2.2));
+    float farSlope = clamp((farP2 - farP) * 26.0 * dot(hTang, uSunDir.xz), -1.0, 1.0);
 
-  float farH = (0.008 + pow(farP, 1.55) * 0.048) * groundPresence;
-  float nearH = (0.003 + pow(nearP, 1.38) * 0.022) * groundPresence;
+    float nearP = evalRidgeHeightSmooth(hDir, 4.1, vec2(-3.8, 2.9));
+    float nearP2 = evalRidgeHeightSmooth(normalize(hDir + hTang * 0.012), 4.1, vec2(-3.8, 2.9));
+    float nearSlope = clamp((nearP2 - nearP) * 28.0 * dot(hTang, uSunDir.xz), -1.0, 1.0);
 
-  float aa = 0.0018;
-  float farMask = smoothstep(farH + aa, farH - aa, elev);
-  float nearMask = smoothstep(nearH + aa, nearH - aa, elev);
-  float planeMask = smoothstep(0.0012, -0.0055, elev);
+    float altMtnScale = mix(0.42, 1.0, groundDetailWeight) * mtnPresence;
+    float farH = (0.005 + pow(farP, 1.42) * 0.048) * altMtnScale;
+    float nearH = (0.002 + pow(nearP, 1.32) * 0.024) * altMtnScale;
 
-  // Single sun-projected weather cloud shadow lookup per ground pixel (keeps HLSL AST compact & fast!)
-  float tShadow = planeMask > 0.001
-    ? clamp(camAlt / max(-elev + 0.00045, 1e-4), 0.0, 8.0)
-    : (nearMask > 0.001 ? 7.5 : 20.0);
-  vec2 shadowGroundPos = cameraPosition.xz + rd.xz * tShadow;
-  float groundCloudShadow = sampleWeatherCloudShadow(shadowGroundPos);
+    float aa = 0.0014;
+    float farMask = smoothstep(farH + aa, farH - aa, elev);
+    float nearMask = smoothstep(nearH + aa, nearH - aa, elev);
 
-  // Far alpine mountain range veiled in Rayleigh horizon mist
-  float farShadow = mix(1.0, groundCloudShadow, 0.55);
-  vec3 farBase = mix(vec3(0.055, 0.088, 0.148), vec3(0.105, 0.064, 0.082), sunsetFactor * 0.74);
-  farBase *= (0.14 + 0.86 * sunDaylight) * mix(1.0, 0.78, uOvercast) * (1.0 - uStorminess * 0.35);
-  farBase += sunTint * max(farSlope, 0.0) * 0.065 * sunVis * farShadow;
-  float farGrad = clamp((farH - elev) / max(farH, 0.005), 0.0, 1.0);
-  vec3 farCol = mix(horizonCol * 0.76, farBase * mix(0.72, 1.08, farShadow), 0.28 + 0.34 * farGrad);
-  farCol += sunTint * pow(max(cosSun, 0.0), 5.0) * (0.20 + 0.34 * sunsetFactor) * sunVis * (1.0 - farGrad * 0.55);
+    if (farMask > 0.002) {
+      float farDist = mix(38.0, 22.0, groundDetailWeight);
+      vec2 farXZ = cameraPosition.xz + hDir * farDist;
+      float farShadow = mix(1.0, sampleWeatherCloudShadow(farXZ), 0.55);
+      float snowMask = smoothstep(0.62, 0.88, farP) * smoothstep(0.28, 0.82, elev / max(farH, 0.005));
+      vec3 rockAlbedo = mix(vec3(0.032, 0.042, 0.048), vec3(0.088, 0.082, 0.074), smoothstep(0.32, 0.78, farP));
+      rockAlbedo = mix(rockAlbedo, vec3(0.26, 0.26, 0.28), snowMask * 0.42);
+      float farNdotL = clamp(0.22 + farSlope * 0.75, 0.03, 1.0);
+      litSurface = rockAlbedo * (skyAmb * 0.50 + sunDirectCol * farNdotL * farShadow * 0.80);
+      surfaceDistKm = farDist;
+      alpha = farMask;
+    }
 
-  // Near rolling foothills (anchors the horizon smoothly into the foreground plain with sweeping cloud shadows!)
-  float nearShadow = groundCloudShadow;
-  vec3 nearBase = mix(vec3(0.036, 0.058, 0.044), vec3(0.062, 0.044, 0.034), sunsetFactor * 0.68);
-  nearBase *= (0.12 + 0.88 * sunDaylight) * mix(1.0, 0.74, uOvercast) * (1.0 - uStorminess * 0.40);
-  nearBase *= mix(0.52, 1.12, nearShadow);
-  nearBase += sunTint * max(nearSlope, 0.0) * 0.085 * sunVis * nearShadow;
-  float nearGrad = clamp((nearH - elev) / max(nearH, 0.004), 0.0, 1.0);
-  vec3 nearCol = mix(horizonCol * 0.48, nearBase, 0.46 + 0.40 * nearGrad);
-  nearCol += sunTint * pow(max(cosSun, 0.0), 6.5) * (0.10 + 0.24 * sunsetFactor) * sunVis * (1.0 - nearGrad * 0.65);
-
-  vec3 col = farCol;
-  float alpha = farMask;
-  col = mix(col, nearCol, nearMask);
-  alpha = max(alpha, nearMask);
-
-  // Perspective 3D ground plain calibrated for real player eye height (1 unit = 1 km, tGround ~ 6m..2km!)
-  if (planeMask > 0.001) {
-    float tGround = clamp(camAlt / max(-elev + 0.0012, 1e-4), 0.0, 4.0);
-    vec2 gPos = cameraPosition.xz + rd.xz * tGround;
-
-    // Real-scale rolling hills & meadow undulations (wavelengths ~50 m, ~12 m, ~2.5 m)
-    float hillVal = fbm2(gPos * 20.0 + vec2(3.2, -1.7));
-    float hillDx = fbm2(gPos * 20.0 + vec2(3.26, -1.7)) - hillVal;
-    float hillDz = fbm2(gPos * 20.0 + vec2(3.2, -1.64)) - hillVal;
-    float patchVal = fbm2(gPos * 85.0 + vec2(-2.4, 5.1));
-    float closeFade = exp(-tGround * 14.0);
-    float tuftVal = closeFade > 0.02 ? fbm2(gPos * 420.0 + vec2(1.7, -3.9)) : 0.5;
-    float tuftDx = closeFade > 0.02 ? (fbm2(gPos * 420.0 + vec2(1.78, -3.9)) - tuftVal) : 0.0;
-
-    // Analytic terrain normal so sunlight rakes naturally across rolling hills & foreground grass tufts!
-    vec3 gNorm = normalize(vec3(
-      -(hillDx * 5.2 + tuftDx * 1.6 * closeFade),
-      1.0,
-      -(hillDz * 5.2)
-    ));
-
-    // Natural outdoor steppe / meadow palette (rich sage-olive grass, warm dry earth patches, subtle trail variation)
-    vec3 oliveMeadow = vec3(0.056, 0.088, 0.044);
-    vec3 drySteppe = vec3(0.112, 0.096, 0.064);
-    vec3 richMoss = vec3(0.036, 0.064, 0.034);
-    vec3 albedo = mix(oliveMeadow, drySteppe, smoothstep(0.32, 0.72, hillVal));
-    albedo = mix(albedo, richMoss, smoothstep(0.55, 0.85, patchVal) * 0.52);
-    albedo *= mix(0.76, 1.24, patchVal * 0.58 + tuftVal * 0.42);
-
-    // Reuse sun-projected & wind-advected cloud shadow from uWeatherTex (gliding in sync with overhead clouds!)
-    float cloudShadow = groundCloudShadow;
-
-    // Physical terrain shading (raking sun N·L + sky dome bounce + horizon mist)
-    float nDotL = clamp(dot(gNorm, uSunDir), 0.0, 1.0);
-    vec3 directGround = sunTint * (0.22 + 2.25 * pow(nDotL, 0.82)) * sunVis * cloudShadow;
-    vec3 skyBounce = mix(uSkyZenith * 0.42 + horizonCol * 0.58, horizonCol * 0.68, uOvercast);
-    vec3 ambGround = skyBounce * (0.34 + 0.20 * uOvercast) * (0.14 + 0.86 * sunDaylight);
-    vec3 litPlane = albedo * (directGround + ambGround) * (1.0 - uStorminess * 0.35);
-
-    // Grazing sunlit grass sheen when facing the low sun (modulated by real cloud shadow!)
-    float sheen = pow(max(cosSun, 0.0), 7.0) * exp(-max(-elev, 0.0) * 5.5) * (0.16 + 0.34 * sunsetFactor) * sunVis * cloudShadow;
-    litPlane += sunTint * (albedo + vec3(0.04, 0.035, 0.02)) * sheen * 1.45;
-
-    // Seamless atmospheric distance haze matching the base of the foothills (zero hard seam!)
-    float fogAmt = 1.0 - exp(-tGround * mix(3.4, 5.2, uOvercast));
-    vec3 fogTarget = mix(nearCol, horizonCol * 0.68, 0.24);
-    vec3 planeCol = mix(litPlane, fogTarget, clamp(fogAmt, 0.0, 0.98));
-
-    col = mix(col, planeCol, planeMask);
-    alpha = max(alpha, planeMask);
+    if (nearMask > 0.002) {
+      float nearDist = mix(16.0, 8.5, groundDetailWeight);
+      vec2 nearXZ = cameraPosition.xz + hDir * nearDist;
+      float nearShadow = sampleWeatherCloudShadow(nearXZ);
+      float treeVar = textureLod(uWeatherTex, hDir * 2.2 + vec2(0.0, elev * 14.0), 0.0).g;
+      vec3 hillAlbedo = mix(vec3(0.016, 0.034, 0.018), vec3(0.052, 0.064, 0.028), treeVar);
+      float nearNdotL = clamp(0.26 + nearSlope * 0.80, 0.04, 1.0);
+      vec3 nearLit = hillAlbedo * (skyAmb * 0.44 + sunDirectCol * nearNdotL * nearShadow * 0.90);
+      litSurface = mix(litSurface, nearLit, nearMask);
+      surfaceDistKm = mix(surfaceDistKm, nearDist, nearMask);
+      alpha = max(alpha, nearMask);
+    }
   }
 
-  return vec4(max(col, vec3(0.0)), clamp(alpha * groundPresence, 0.0, 1.0));
+  // 2. Curved Earth Surface Terrain (Hardware-filtered multi-scale uWeatherTex -> crisp Ground S8 + silky Below 320m!)
+  if (hitsEarth) {
+    float tEarth = min(hitEarth.x, 360.0);
+    float planeMask = smoothstep(0.0008, -0.0038, elev);
+    if (planeMask > 0.001) {
+      vec2 gPos = cameraPosition.xz + rd.xz * tEarth;
+
+      // 1-step ray-heightfield parallax strictly near Ground (2 m) -> genuine undulating 3D meadow hills!
+      if (groundDetailWeight > 0.05 && tEarth < 2.2) {
+        float hEst = (textureLod(uWeatherTex, gPos * 1.45 + vec2(0.21, -0.37), 0.0).r - 0.5) * 0.0055 * groundDetailWeight;
+        tEarth = max(0.0025, tEarth - hEst / max(-rd.y, 0.032));
+        gPos = cameraPosition.xz + rd.xz * tEarth;
+      }
+
+      // 4 logarithmic hardware-filtered scales (smoothly blended by distance -> ZERO aliasing speckles & ZERO ring seams!)
+      vec4 tMacro = textureLod(uWeatherTex, gPos * 0.016 + vec2(0.41, -0.27), 0.0);
+      vec4 tHill  = textureLod(uWeatherTex, gPos * 0.14  + vec2(-0.19, 0.34), 0.0);
+      float midW   = 1.0 - smoothstep(2.0, 20.0, tEarth);
+      float closeW = (1.0 - smoothstep(0.05, 0.65, tEarth)) * groundDetailWeight;
+      float microW = (1.0 - smoothstep(0.004, 0.16, tEarth)) * groundDetailWeight;
+
+      vec4 tMed   = midW > 0.002 ? textureLod(uWeatherTex, gPos * 1.85 + vec2(0.32, -0.17), 0.0) : tHill;
+      vec4 tFine  = closeW > 0.002 ? textureLod(uWeatherTex, gPos * 14.0 + vec2(-0.24, 0.51), 0.0) : vec4(0.5);
+      vec4 tMicro = microW > 0.002 ? textureLod(uWeatherTex, gPos * 95.0 + vec2(0.17, -0.39), 0.0) : vec4(0.5);
+
+      // Smoothly blended terrain elevation & slope normal (hardware-filtered -> crisp hills, zero speckle aliasing!)
+      vec2 gradEps = mix(vec2(0.018), vec2(0.0035), midW);
+      float hCenter = mix(tHill.b, tMed.b, midW);
+      float hDx = mix(
+        textureLod(uWeatherTex, (gPos + vec2(0.14, 0.0)) * 0.14 + vec2(-0.19, 0.34), 0.0).b - tHill.b,
+        textureLod(uWeatherTex, (gPos + vec2(0.014, 0.0)) * 1.85 + vec2(0.32, -0.17), 0.0).b - tMed.b,
+        midW
+      );
+      float hDz = mix(
+        textureLod(uWeatherTex, (gPos + vec2(0.0, 0.14)) * 0.14 + vec2(-0.19, 0.34), 0.0).b - tHill.b,
+        textureLod(uWeatherTex, (gPos + vec2(0.0, 0.014)) * 1.85 + vec2(0.32, -0.17), 0.0).b - tMed.b,
+        midW
+      );
+      float microBump = microW * (tMicro.r - 0.5) * 1.45 + closeW * (tFine.b - 0.5) * 0.90;
+      float slopeGain = mix(1.35, 4.40, groundDetailWeight * midW);
+      vec3 gNorm = normalize(vec3(-(hDx * slopeGain + microBump * 0.55), 1.0, -(hDz * slopeGain + microBump * 0.45)));
+
+      // Rich photorealistic terrestrial biome palette (deep conifer forests, lush pastures, golden highland grass, rocky earth)
+      vec3 deepForest  = vec3(0.015, 0.032, 0.019);
+      vec3 sagePasture = vec3(0.036, 0.058, 0.024);
+      vec3 goldenGrass = vec3(0.095, 0.074, 0.028);
+      vec3 dryEarth    = vec3(0.056, 0.045, 0.028);
+      vec3 deepCoast   = vec3(0.012, 0.026, 0.042);
+
+      vec3 albedo = mix(deepForest, sagePasture, smoothstep(0.26, 0.72, tMacro.r));
+      albedo = mix(albedo, goldenGrass, smoothstep(0.38, 0.76, tHill.r * 0.55 + hCenter * 0.45) * 0.68);
+      albedo = mix(albedo, dryEarth, smoothstep(0.62, 0.88, tMacro.a) * 0.36);
+
+      // Aerial countryside ridges & pastoral valleys at 320m Below (smooth anti-aliased bands, zero noisy speckles!)
+      float aerialPatch = smoothstep(0.08, 0.55, camAlt) * (1.0 - smoothstep(2.0, 5.0, camAlt));
+      albedo = mix(albedo, mix(deepForest * 0.95, goldenGrass * 0.85, smoothstep(0.32, 0.72, tHill.a)), aerialPatch * 0.28);
+
+      // Deep high-altitude Earth topography seen through clouds in Inside (2.65km) & Above (5.45km)
+      float highAltEarth = smoothstep(1.5, 4.5, camAlt);
+      albedo = mix(albedo, mix(deepCoast, deepForest * 1.15, smoothstep(0.34, 0.64, tMacro.r)), highAltEarth * 0.58);
+
+      // Crisp Ground (S8) close-up texture: wild grass tufts, dark heather/shrub clusters, sunlit golden stalks & fine grain
+      float grassGrain = microW > 0.01 ? noise2(gPos * 520.0 + vec2(3.4, -2.1)) : 0.5;
+      albedo = mix(albedo, deepForest * 0.72, smoothstep(0.56, 0.84, tFine.r) * 0.58 * closeW);
+      albedo = mix(albedo, goldenGrass * 1.45, smoothstep(0.48, 0.80, tMicro.b * 0.65 + grassGrain * 0.35) * 0.62 * microW);
+      albedo = mix(albedo, dryEarth * 1.12, smoothstep(0.64, 0.88, tFine.g) * 0.42 * closeW);
+      albedo *= mix(0.62, 1.42, mix(0.5, tFine.a * 0.36 + tMicro.r * 0.36 + grassGrain * 0.28, closeW));
+      albedo *= mix(0.86, 1.14, hCenter);
+
+      // Physical sun-projected & wind-advected cloud shadow gliding in sync with overhead clouds!
+      float cloudShadow = sampleWeatherCloudShadow(gPos);
+      // Soften Earth shadow contrast smoothly at high altitude (Inside S6 / Above S5)
+      float shadowStrength = mix(1.0, 0.40, smoothstep(1.1, 4.2, camAlt));
+      float effShadow = mix(1.0, cloudShadow, shadowStrength);
+
+      float nDotL = clamp(dot(gNorm, uSunDir), 0.0, 1.0);
+      vec3 directGround = sunDirectCol * (0.10 + 1.55 * pow(nDotL, 0.84)) * effShadow;
+      vec3 ambGround = skyAmb * (0.44 + 0.22 * uOvercast) * (0.14 + 0.86 * sunDaylight);
+      vec3 litTerrain = albedo * (directGround + ambGround) * (1.0 - uStorminess * 0.32);
+
+      // Grazing sunlit golden grass rim sheen when facing low sun
+      float cosSun = dot(rd, uSunDir);
+      float sheen = pow(max(cosSun, 0.0), 6.0) * exp(-max(-elev, 0.0) * 6.5) * sunVis * effShadow;
+      litTerrain += sunDirectCol * (albedo + vec3(0.028, 0.022, 0.008)) * sheen * 0.36 * (0.20 + 0.80 * groundDetailWeight);
+
+      litSurface = mix(litSurface, litTerrain, planeMask);
+      surfaceDistKm = mix(surfaceDistKm, tEarth, planeMask);
+      alpha = max(alpha, planeMask);
+    }
+  }
+
+  if (alpha <= 0.001) return vec4(0.0);
+
+  // Single unified physical Rayleigh + Mie aerial perspective evaluation per pixel (fast compile & 1:1 horizon match!)
+  vec3 inS;
+  vec3 tr;
+  evalPhysicalAerialPerspective(camAlt, rd, surfaceDistKm, uSunDir, uTurbidity, uOvercast, uStorminess, inS, tr);
+  vec3 finalCol = litSurface * tr + inS;
+
+  return vec4(max(finalCol, vec3(0.0)), clamp(alpha, 0.0, 1.0));
 }
 
 // Subtle, physically-calibrated screen-space crepuscular rays (God Rays)
@@ -621,10 +679,10 @@ vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
   // Subtle aerial beam wash over distant hills/plain without crushing meadow contrast
   float groundMod = mix(1.0, 0.38, groundAlpha);
 
-  float baseGain = mix(0.46, 0.44, uSkyscapeMode);
+  float baseGain = mix(0.46, 0.22, uSkyscapeMode);
   float strength =
     baseGain *
-    (0.36 + 0.95 * goldenBoost) *
+    (0.32 + 0.82 * goldenBoost) *
     rimDrama *
     uSunScreenWeight *
     sunAbove *
@@ -633,8 +691,10 @@ vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
     discSoft *
     groundMod;
 
-  vec3 rayTint = mix(uSunColor, vec3(1.0, 0.48, 0.16), sunsetFactor * 0.78 * (1.0 - uOvercast));
-  rayTint = mix(rayTint, rayTint * vec3(1.06, 0.92, 0.78), 0.34);
+  vec3 rayTint = uSkyscapeMode > 0.5
+    ? evalSunTransmittance(max(cameraPosition.y, 0.1), sunY, uTurbidity) * vec3(1.45, 1.38, 1.25)
+    : mix(uSunColor, vec3(1.0, 0.48, 0.16), sunsetFactor * 0.78 * (1.0 - uOvercast));
+  rayTint = mix(rayTint, rayTint * vec3(1.04, 0.94, 0.82), 0.28);
 
   return rayTint * (shaft * phase * strength);
 }
@@ -698,9 +758,11 @@ void main() {
   // Evaluate ray direction when sky, ground, or crepuscular rays are active
   vec3 finalHDR = cloudHDR;
   vec3 rd = vec3(0.0, 1.0, 0.0);
-  bool needGround = (uSkyscapeMode > 0.5 && cameraPosition.y < 0.14);
+  float camAlt = max(cameraPosition.y, 0.0015);
+  bool isSky = (uSkyscapeMode > 0.5);
+  bool needGround = (isSky && (transmittance > 0.002 || camAlt < 0.95));
   bool needInsideVeil =
-    (!isHdrCubeFace && uSkyscapeMode > 0.5 && uCoverage > 0.08 &&
+    (!isHdrCubeFace && isSky && uCoverage > 0.08 &&
      cameraPosition.y > uLayerBase - 0.35 && cameraPosition.y < uLayerBase + uLayerThickness + 0.35);
   bool needRays = (!isHdrCubeFace && uSunScreenWeight > 0.002 && uCloudPresence > 0.002 && uSunDir.y > -0.045);
   float groundAlpha = 0.0;
@@ -708,14 +770,51 @@ void main() {
     vec4 viewPos = uInvProjection * vec4(sampleNdc, 1.0, 1.0);
     vec3 viewDir = normalize(viewPos.xyz / viewPos.w);
     rd = normalize((uCameraWorld * vec4(viewDir, 0.0)).xyz);
+
     if (transmittance > 0.002) {
-      finalHDR += transmittance * computeSkyHDR(rd);
+      vec3 bgSky;
+      if (isSky) {
+        bgSky = evalPhysicalSkyDomeHDR(
+          camAlt,
+          rd,
+          uSunDir,
+          uTurbidity,
+          uOvercast,
+          uStorminess,
+          true,
+          uLinearHdrExport
+        );
+        // High-altitude ice-crystal Cirrus layer (9.6 km curved shell) behind lower volumetric clouds
+        vec4 cirrus = evalHighAltitudeCirrusHDR(
+          camAlt,
+          rd,
+          uSunDir,
+          uTurbidity,
+          uOvercast,
+          uStorminess,
+          uCirrusAmount,
+          uWindOffset,
+          uSeedWeatherOffset,
+          uSeedRot
+        );
+        if (cirrus.a > 0.001) {
+          bgSky = mix(bgSky, cirrus.rgb, cirrus.a);
+        }
+      } else {
+        bgSky = computeSkyHDR(rd);
+      }
+      finalHDR += transmittance * bgSky;
     }
+
     if (needGround) {
-      vec4 ground = computeGroundLandscapeHDR(rd, max(cameraPosition.y, 0.0015));
+      vec4 ground = computeGroundLandscapeHDR(rd, camAlt);
       if (ground.a > 0.001) {
-        finalHDR = mix(finalHDR, ground.rgb, ground.a);
-        groundAlpha = ground.a;
+        // Below cloud deck: ground & horizon mountains sit in front of far horizon clouds;
+        // Inside/Above cloud deck: Earth surface sits behind the volumetric clouds (attenuated by transmittance!)
+        float groundInFront = 1.0 - smoothstep(uLayerBase - 0.35, uLayerBase + 0.15, camAlt);
+        float effGAlpha = ground.a * mix(transmittance, 1.0, groundInFront);
+        finalHDR = mix(finalHDR, ground.rgb, effGAlpha);
+        groundAlpha = effGAlpha;
       }
     }
     if (needInsideVeil) {
@@ -734,9 +833,10 @@ void main() {
     return;
   }
 
-  float vig = 1.0 - dot(vNdc, vNdc) * 0.038;
-  vec3 mapped = acesFilmic(finalHDR * uExposure * vig);
-  vec3 srgb = pow(mapped, vec3(1.0 / 2.2));
+  float vig = 1.0 - dot(vNdc, vNdc) * (isSky ? 0.048 : 0.038);
+  vec3 exposed = finalHDR * uExposure * vig;
+  // Skyscape uses display-referred AgX directly (ZERO double-gamma!); Single mode keeps exact ACES + 1/2.2!
+  vec3 srgb = isSky ? agxToneMapSRGB(exposed) : pow(acesFilmic(exposed), vec3(1.0 / 2.2));
 
   float dither = (ign(gl_FragCoord.xy) - 0.5) / 255.0;
   fragColor = vec4(clamp(srgb + vec3(dither), 0.0, 1.0), 1.0);
@@ -811,6 +911,7 @@ uniform vec3 uSkyHorizon;
 uniform vec3 uAmbientTop;
 uniform vec3 uAmbientBottom;
 uniform float uOvercast;
+uniform float uTurbidity;
 uniform float uOpacityScale;
 uniform float uDepthRange;
 uniform float uLightningIntensity;
@@ -828,7 +929,7 @@ uniform float uLayerBase;
 uniform float uLayerThickness;
 
 ${SHARED_MATH_GLSL}
-
+${PHYSICAL_ATMOSPHERE_GLSL}
 float sampleHeroBlueNoise(vec2 fragCoord, int frameIdx) {
   float f = float(frameIdx & 63);
   vec2 shift = vec2(mod(f * 23.0, 64.0), mod(f * 37.0, 64.0));
@@ -926,6 +1027,12 @@ float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, 
   }
 
   float base = applyOpacityErosion(texture(uVolume, uvw).r);
+  // Smooth 3D bounding-box edge feather strictly for Skyscape Hero volumes (eliminates straight vertical clip seams!)
+  if (uSkyscapeHero > 0.5) {
+    vec3 edgeDist = min(uvw, 1.0 - uvw);
+    float boxFeather = smoothstep(0.0, 0.065, min(edgeDist.x, edgeDist.z)) * smoothstep(0.0, 0.045, 1.0 - uvw.y);
+    base *= boxFeather;
+  }
   if (base <= 0.003) return 0.0;
 
   if (detailStrength > 0.015) {
@@ -940,9 +1047,10 @@ float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, 
     vec3 hiW = texture(uDetailVolume, wCoord * (4.35 * uDetailFreq) + drift).rgb;
     float hiBillow = dot(hiW, vec3(0.50, 0.32, 0.18));
 
-    // Close-up 3rd ultra-fine octave: kicks in automatically when zooming close or telephoto,
-    // keeping edges crisp with ZERO voxel softness and ZERO silhouette shrinkage (zero-mean relief!)
-    float closeLod = smoothstep(5.5, 1.1, effectiveCamDist);
+    // Close-up 3rd ultra-fine octave: full detail in Single mode; skipped past 4.5 km in Skyscape Hero (saves ~2ms GPU!)
+    float closeLod = uSkyscapeHero > 0.5
+      ? smoothstep(4.5, 1.2, effectiveCamDist)
+      : smoothstep(5.5, 1.1, effectiveCamDist);
     float microBillow = hiBillow;
     if (closeLod > 0.01) {
       vec3 microCoord = (warpedP / max(1.0, scaleNorm * 0.45) + uDetailOffset) * aniso;
@@ -1042,14 +1150,34 @@ void main() {
   vec3 effSunColor = mix(uSunColor, vec3(1.0, 0.42, 0.13), sunElevFactor * 0.74);
   vec3 sunRadiance = effSunColor * uSunIntensity * sunDaylight * (1.0 - uOvercast * 0.62);
 
+  // Match Skyscape Hero lighting 1:1 to physical solar transmittance (Rayleigh + Mie + Ozone) while preserving Single mode!
+  if (uSkyscapeHero > 0.5) {
+    float cloudMidAlt = uLayerBase + uLayerThickness * 0.45;
+    vec3 physSunT = evalSunTransmittance(
+      cloudMidAlt,
+      uSunDir.y,
+      uTurbidity * (1.0 + 0.45 * uOvercast + 0.25 * uStorminess)
+    );
+    sunRadiance =
+      physSunT *
+      vec3(4.35, 4.18, 3.98) *
+      (1.0 - uOvercast * 0.56) *
+      (1.0 - uStorminess * 0.30);
+  }
+
   float p0 = dualLobePhase(cosTheta, 1.00);
   float p1 = dualLobePhase(cosTheta, 0.50);
   float p2 = mix(1.0, dualLobePhase(cosTheta, 0.25), 0.65);
   float p3 = mix(1.0, dualLobePhase(cosTheta, 0.12), 0.35);
-  float silverLobe = min(hgPhase(cosTheta, 0.87), 22.0) * smoothstep(0.15, 0.92, cosTheta);
+  float silverLobe = uSkyscapeHero > 0.5
+    ? (min(hgPhase(cosTheta, 0.90), 26.0) * smoothstep(0.25, 0.92, cosTheta) +
+       min(hgPhase(cosTheta, 0.955), 42.0) * smoothstep(0.80, 0.996, cosTheta) * 0.55)
+    : (min(hgPhase(cosTheta, 0.87), 22.0) * smoothstep(0.15, 0.92, cosTheta));
 
   float powderWeight = smoothstep(0.45, -0.35, cosTheta);
-  vec3 spectralExt = mix(vec3(1.13, 1.00, 0.86), vec3(1.04, 1.00, 0.96), uOvercast);
+  vec3 spectralExt = uSkyscapeHero > 0.5
+    ? mix(vec3(1.06, 1.00, 0.92), vec3(1.02, 1.00, 0.98), uOvercast)
+    : mix(vec3(1.13, 1.00, 0.86), vec3(1.04, 1.00, 0.96), uOvercast);
 
   // Keep physical optical thickness invariant across both 1x Single clouds and 3x..7x Skyscape cumulus!
   float sizeNorm = clamp(1.25 / max(maxDim, 0.65), 0.16, 1.35);
@@ -1079,10 +1207,10 @@ void main() {
       if (baseProbe > 0.004) {
         inCloud = true;
         emptyStreak = 0;
-        stepIdx = max(0.0, stepIdx - 2.0);
+        stepIdx = max(0.0, stepIdx - mix(2.0, 2.5, uSkyscapeHero));
         continue;
       }
-      stepIdx += 2.0;
+      stepIdx += mix(2.0, 2.5, uSkyscapeHero);
       continue;
     }
 
@@ -1215,22 +1343,37 @@ void main() {
   float opacity = 1.0 - transmittance;
   float tWeighted = depthDen > 1e-4 ? (depthNum / depthDen) : 0.0;
 
-  // Physical aerial perspective matched 1:1 to Skyscape horizon & twilight sky
+  // Physical aerial perspective matched 1:1 to Skyscape Rayleigh + Mie + Ozone atmosphere (Single mode untouched!)
   if (tWeighted > 0.001 && opacity > 0.001) {
-    float sunsetF = clamp(1.0 - smoothstep(-0.04, 0.22, uSunDir.y), 0.0, 1.0) * (1.0 - uOvercast);
-    float duskF = clamp(smoothstep(-0.08, 0.005, uSunDir.y) * (1.0 - smoothstep(0.025, 0.095, uSunDir.y)), 0.0, 1.0);
-    float twiF = clamp(1.0 - smoothstep(-0.13, 0.01, uSunDir.y), 0.0, 1.0);
-    vec3 horCol = mix(uSkyHorizon, vec3(1.18, 0.34, 0.11), sunsetF * 0.55);
-    horCol = mix(horCol, vec3(1.32, 0.26, 0.11), duskF * 0.48 * (1.0 - uOvercast));
-    horCol = mix(horCol, vec3(0.045, 0.062, 0.135), twiF * 0.80);
-    vec3 zenCol = mix(uSkyZenith, vec3(0.006, 0.013, 0.048), twiF * 0.80);
-    float horizBias = pow(1.0 - max(rdWorld.y, 0.0), 2.5);
-    vec3 aerialCol = mix(zenCol * 0.85 + horCol * 0.28, horCol, horizBias);
-    aerialCol += effSunColor * pow(max(cosTheta, 0.0), 4.0) * (0.20 + 0.36 * sunsetF) * (1.0 - uOvercast * 0.8) * sunDaylight;
-    // Match Skyscape storm aerial gloom so distant storm Heroes never pop out as pale blue-white patches (S7!)
-    aerialCol *= 1.0 - uStorminess * uSkyscapeHero * 0.38;
-    float aerialMix = (1.0 - exp(-tWeighted * uAerialScale)) * 0.92;
-    scatteredLight = mix(scatteredLight, aerialCol * opacity, aerialMix);
+    if (uSkyscapeHero > 0.5) {
+      vec3 inScat;
+      vec3 aerTrans;
+      evalPhysicalAerialPerspective(
+        max(cameraPosition.y, 0.002),
+        rdWorld,
+        tWeighted,
+        uSunDir,
+        uTurbidity,
+        uOvercast,
+        uStorminess,
+        inScat,
+        aerTrans
+      );
+      scatteredLight = scatteredLight * aerTrans + inScat * opacity;
+    } else {
+      float sunsetF = clamp(1.0 - smoothstep(-0.04, 0.22, uSunDir.y), 0.0, 1.0) * (1.0 - uOvercast);
+      float duskF = clamp(smoothstep(-0.08, 0.005, uSunDir.y) * (1.0 - smoothstep(0.025, 0.095, uSunDir.y)), 0.0, 1.0);
+      float twiF = clamp(1.0 - smoothstep(-0.13, 0.01, uSunDir.y), 0.0, 1.0);
+      vec3 horCol = mix(uSkyHorizon, vec3(1.18, 0.34, 0.11), sunsetF * 0.55);
+      horCol = mix(horCol, vec3(1.32, 0.26, 0.11), duskF * 0.48 * (1.0 - uOvercast));
+      horCol = mix(horCol, vec3(0.045, 0.062, 0.135), twiF * 0.80);
+      vec3 zenCol = mix(uSkyZenith, vec3(0.006, 0.013, 0.048), twiF * 0.80);
+      float horizBias = pow(1.0 - max(rdWorld.y, 0.0), 2.5);
+      vec3 aerialCol = mix(zenCol * 0.85 + horCol * 0.28, horCol, horizBias);
+      aerialCol += effSunColor * pow(max(cosTheta, 0.0), 4.0) * (0.20 + 0.36 * sunsetF) * (1.0 - uOvercast * 0.8) * sunDaylight;
+      float aerialMix = (1.0 - exp(-tWeighted * uAerialScale)) * 0.92;
+      scatteredLight = mix(scatteredLight, aerialCol * opacity, aerialMix);
+    }
   }
 
   outColor = vec4(scatteredLight * uHdrEncodeScale, transmittance);

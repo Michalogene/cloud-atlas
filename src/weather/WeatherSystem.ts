@@ -10,7 +10,7 @@ export type WeatherRegime = 'fair' | 'broken' | 'overcast' | 'storm';
 export type AltitudePresetId = 'ground' | 'below' | 'inside' | 'above';
 
 export const SKY_PLANET_RADIUS_KM = 6371.0;
-export const SKY_CLOUD_BASE_KM = 1.6;
+export const SKY_CLOUD_BASE_KM = 1.88;
 export const SKY_CLOUD_MAX_TOP_KM = 9.0;
 
 export interface WeatherRegimeProfile {
@@ -312,73 +312,75 @@ export function evaluateWeatherAtmosphere(
     effectiveStorminess * 0.42 + smoothstep(0.56, 0.96, closedDeck) * 0.86 + smoothstep(0.92, 1.0, cov) * 0.14
   );
 
-  // Clear-sky physical HDR palette calibrated for ACES Filmic (deep cobalt -> rich gold -> dramatic amber-indigo dusk -> velvet blue hour)
-  let skyZenith: [number, number, number] = lerp3([0.014, 0.064, 0.29], [0.012, 0.088, 0.46], highNoon);
-  skyZenith = lerp3(skyZenith, [0.012, 0.034, 0.185], goldenFactor * 0.85);
-  skyZenith = lerp3(skyZenith, [0.010, 0.018, 0.115], duskFactor * 0.90);
-  skyZenith = lerp3(skyZenith, [0.004, 0.010, 0.042], nightFactor * 0.92);
+  // Clear-sky physical HDR palette calibrated for AgX + Rayleigh/Mie/Ozone atmosphere
+  let skyZenith: [number, number, number] = lerp3([0.020, 0.078, 0.32], [0.018, 0.105, 0.46], highNoon);
+  skyZenith = lerp3(skyZenith, [0.016, 0.052, 0.22], goldenFactor * 0.82);
+  skyZenith = lerp3(skyZenith, [0.010, 0.026, 0.135], duskFactor * 0.88);
+  skyZenith = lerp3(skyZenith, [0.004, 0.012, 0.052], nightFactor * 0.92);
 
-  let skyHorizon: [number, number, number] = lerp3([0.38, 0.58, 0.86], [0.34, 0.62, 0.92], highNoon);
-  skyHorizon = lerp3(skyHorizon, [1.08, 0.44, 0.14], goldenFactor * 0.84);
-  skyHorizon = lerp3(skyHorizon, [1.22, 0.28, 0.10], duskFactor * 0.90);
-  skyHorizon = lerp3(skyHorizon, [0.042, 0.062, 0.145], nightFactor * 0.88);
+  let skyHorizon: [number, number, number] = lerp3([0.36, 0.56, 0.84], [0.34, 0.60, 0.88], highNoon);
+  skyHorizon = lerp3(skyHorizon, [1.12, 0.56, 0.20], goldenFactor * 0.84);
+  skyHorizon = lerp3(skyHorizon, [1.18, 0.34, 0.10], duskFactor * 0.88);
+  skyHorizon = lerp3(skyHorizon, [0.036, 0.056, 0.125], nightFactor * 0.88);
 
-  let sunColor: [number, number, number] = lerp3([1.0, 0.80, 0.56], [1.0, 0.96, 0.88], highNoon);
-  sunColor = lerp3(sunColor, [1.0, 0.54, 0.18], goldenFactor * 0.90);
-  sunColor = lerp3(sunColor, [1.0, 0.30, 0.09], duskFactor * 0.95);
-  sunColor = lerp3(sunColor, [0.46, 0.58, 0.86], nightFactor * 0.88);
+  let sunColor: [number, number, number] = lerp3([1.0, 0.88, 0.72], [1.0, 0.97, 0.92], highNoon);
+  sunColor = lerp3(sunColor, [1.0, 0.66, 0.28], goldenFactor * 0.88);
+  sunColor = lerp3(sunColor, [1.0, 0.36, 0.10], duskFactor * 0.92);
+  sunColor = lerp3(sunColor, [0.42, 0.56, 0.84], nightFactor * 0.88);
 
-  // Keep twilight top ambient crisp cool cobalt-indigo so cloud shadows contrast vividly against warm sunlit rims
-  let ambientTop: [number, number, number] = lerp3([0.17, 0.31, 0.66], [0.20, 0.42, 0.90], highNoon);
-  ambientTop = lerp3(ambientTop, [0.13, 0.22, 0.52], goldenFactor * 0.80);
-  ambientTop = lerp3(ambientTop, [0.085, 0.135, 0.38], duskFactor * 0.88);
-  ambientTop = lerp3(ambientTop, [0.028, 0.048, 0.125], nightFactor * 0.88);
+  // Physically balanced sky-dome ambient: rich cool azure-cobalt shadows contrasting warm sunlit cloud rims
+  let ambientTop: [number, number, number] = lerp3([0.16, 0.32, 0.68], [0.20, 0.42, 0.86], highNoon);
+  ambientTop = lerp3(ambientTop, [0.12, 0.24, 0.54], goldenFactor * 0.78);
+  ambientTop = lerp3(ambientTop, [0.068, 0.125, 0.34], duskFactor * 0.86);
+  ambientTop = lerp3(ambientTop, [0.022, 0.044, 0.115], nightFactor * 0.88);
 
-  // Subtle warm coral-amber horizon bounce under cloud bellies at golden/dusk
-  let ambientBottom: [number, number, number] = lerp3([0.068, 0.088, 0.142], [0.060, 0.094, 0.170], highNoon);
-  ambientBottom = lerp3(ambientBottom, [0.145, 0.082, 0.068], goldenFactor * 0.80);
-  ambientBottom = lerp3(ambientBottom, [0.185, 0.072, 0.068], duskFactor * 0.86);
-  ambientBottom = lerp3(ambientBottom, [0.018, 0.024, 0.052], nightFactor * 0.90);
+  // Nuanced ground/horizon bounce under cloud bellies (cool-neutral day, warm apricot-amber at golden/dusk)
+  let ambientBottom: [number, number, number] = lerp3([0.072, 0.095, 0.145], [0.068, 0.102, 0.170], highNoon);
+  ambientBottom = lerp3(ambientBottom, [0.155, 0.096, 0.062], goldenFactor * 0.78);
+  ambientBottom = lerp3(ambientBottom, [0.165, 0.074, 0.048], duskFactor * 0.84);
+  ambientBottom = lerp3(ambientBottom, [0.015, 0.022, 0.048], nightFactor * 0.90);
 
-  let groundColor: [number, number, number] = lerp3([0.09, 0.14, 0.24], [0.10, 0.20, 0.36], dayFactor);
-  groundColor = lerp3(groundColor, [0.20, 0.12, 0.11], goldenFactor * 0.70);
-  groundColor = lerp3(groundColor, [0.14, 0.075, 0.105], duskFactor * 0.78);
-  groundColor = lerp3(groundColor, [0.014, 0.020, 0.042], nightFactor * 0.90);
+  let groundColor: [number, number, number] = lerp3([0.075, 0.115, 0.165], [0.085, 0.145, 0.215], dayFactor);
+  groundColor = lerp3(groundColor, [0.16, 0.105, 0.082], goldenFactor * 0.72);
+  groundColor = lerp3(groundColor, [0.11, 0.062, 0.072], duskFactor * 0.78);
+  groundColor = lerp3(groundColor, [0.012, 0.018, 0.038], nightFactor * 0.90);
 
   // Overcast slate desaturation when deck closes (matches distant 100% overcast underside seamlessly at horizon)
   const ovBlend = effectiveOvercast * (1.0 - nightFactor * 0.85);
-  skyZenith = lerp3(skyZenith, [0.16, 0.21, 0.28], ovBlend * 0.78);
-  skyHorizon = lerp3(skyHorizon, [0.42, 0.47, 0.54], ovBlend * 0.78);
-  ambientTop = lerp3(ambientTop, [0.30, 0.36, 0.45], ovBlend * 0.74);
-  ambientBottom = lerp3(ambientBottom, [0.082, 0.102, 0.132], ovBlend * 0.70);
+  skyZenith = lerp3(skyZenith, [0.15, 0.19, 0.25], ovBlend * 0.80);
+  skyHorizon = lerp3(skyHorizon, [0.38, 0.43, 0.50], ovBlend * 0.80);
+  ambientTop = lerp3(ambientTop, [0.28, 0.34, 0.43], ovBlend * 0.76);
+  ambientBottom = lerp3(ambientBottom, [0.088, 0.108, 0.140], ovBlend * 0.72);
 
-  // Storm darkening
+  // Storm darkening (deep steel-indigo storm gloom)
   const stBlend = effectiveStorminess * (1.0 - nightFactor * 0.75);
-  skyZenith = lerp3(skyZenith, [0.016, 0.032, 0.074], stBlend * 0.78);
-  skyHorizon = lerp3(skyHorizon, [0.14, 0.21, 0.30], stBlend * 0.72);
-  ambientTop = lerp3(ambientTop, [0.11, 0.18, 0.30], stBlend * 0.72);
-  ambientBottom = lerp3(ambientBottom, [0.025, 0.038, 0.064], stBlend * 0.80);
+  skyZenith = lerp3(skyZenith, [0.014, 0.028, 0.064], stBlend * 0.80);
+  skyHorizon = lerp3(skyHorizon, [0.12, 0.18, 0.26], stBlend * 0.76);
+  ambientTop = lerp3(ambientTop, [0.095, 0.155, 0.265], stBlend * 0.76);
+  ambientBottom = lerp3(ambientBottom, [0.026, 0.040, 0.068], stBlend * 0.80);
 
   const baseIntensity =
-    lerp(0.85, 3.65, dayFactor) * lerp(1.0, 1.24, goldenFactor) * lerp(1.0, 1.28, duskFactor);
+    lerp(1.15, 3.85, dayFactor) * lerp(1.0, 1.12, goldenFactor) * lerp(1.0, 1.18, duskFactor);
   const sunIntensity =
     baseIntensity *
-    lerp(1.0, 0.48, effectiveOvercast) *
-    lerp(1.0, 0.78, effectiveStorminess);
+    lerp(1.0, 0.44, effectiveOvercast) *
+    lerp(1.0, 0.76, effectiveStorminess);
 
+  // Calibrated for display-referred AgX filmic tone mapping (luminous non-clipped highlights & rich shadows!)
   const exposure =
-    lerp(0.92, 0.84, highNoon) *
-    lerp(1.0, 1.03, goldenFactor) *
-    lerp(1.0, 1.08, duskFactor) *
-    lerp(1.0, 1.12, nightFactor) *
-    lerp(1.0, 1.04, effectiveOvercast) *
-    lerp(1.0, 1.04, effectiveStorminess);
+    lerp(1.08, 0.98, highNoon) *
+    lerp(1.0, 1.08, goldenFactor) *
+    lerp(1.0, 1.24, duskFactor) *
+    lerp(1.0, 1.38, nightFactor) *
+    lerp(1.0, 1.08, effectiveOvercast) *
+    lerp(1.0, 1.12, effectiveStorminess);
 
-  // Layer vertical thickness adapts smoothly to regime: shallow stratus (~2.6-3.2 km),
-  // towering fair/broken cumulus (~3.6-4.0 km, peaks cleanly below 5.45 km Above view),
-  // and deep convective Storm/Cb towers (~6.2-7.2 km thick -> up to ~8.5 km cloud tops).
-  const baseThickness = lerp(2.55, 3.80, cType) * lerp(0.95, 1.06, cov);
-  const stormTowerBoost = smoothstep(0.28, 0.92, effectiveStorminess) * (1.75 + 1.45 * cType);
+  // Layer vertical thickness calibrated for 1.88 km LCL base:
+  //   shallow stratus (~2.25-2.6 km -> tops ~4.4 km),
+  //   towering fair/broken cumulus (~2.95-3.15 km -> tops ~5.0 km, cleanly below 5.45 km Above view!),
+  //   deep convective Storm/Cb towers (~5.2-6.1 km -> up to ~7.9 km tops).
+  const baseThickness = lerp(2.25, 3.10, cType) * lerp(0.95, 1.04, cov);
+  const stormTowerBoost = smoothstep(0.28, 0.92, effectiveStorminess) * (1.65 + 1.35 * cType);
   const layerThicknessKm = baseThickness + stormTowerBoost;
 
   return {

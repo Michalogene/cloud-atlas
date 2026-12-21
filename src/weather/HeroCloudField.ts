@@ -341,6 +341,7 @@ export class HeroCloudField {
         uAmbientTop: { value: new THREE.Vector3(0.19, 0.39, 0.86) },
         uAmbientBottom: { value: new THREE.Vector3(0.064, 0.096, 0.17) },
         uOvercast: { value: 0.0 },
+        uTurbidity: { value: 1.2 },
         uOpacityScale: { value: 1.0 },
         uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
         uLightningIntensity: { value: 0.0 },
@@ -499,7 +500,7 @@ export class HeroCloudField {
     this.activeRegime = regime;
 
     const rng = createSeededRng(s ^ (regime === 'storm' ? 0x9e3779b9 : 0x517cc1b7));
-    const maxCount = this.compact ? 16 : 36;
+    const maxCount = this.compact ? 14 : 26;
     const placed: HeroInstance[] = [];
 
     const tryAdd = (
@@ -560,65 +561,65 @@ export class HeroCloudField {
     //    so every seed opens with an immersive, asymmetrical real-fluid skyscape!
     const primarySide = rng() < 0.5 ? -1 : 1;
 
-    // Hero Cathedral A (mid-near forward flank, asymmetric composition — never symmetrical twin blobs!)
-    const heroAngle1 = -Math.PI * 0.5 + primarySide * (0.14 + rng() * 0.24);
-    const heroDist1 = regime === 'storm' ? 10.5 + rng() * 2.8 : 7.8 + rng() * 2.8;
+    // Hero Cathedral A (mid-near forward flank, elevated distance for true atmospheric scale & altitude!)
+    const heroAngle1 = -Math.PI * 0.5 + primarySide * (0.16 + rng() * 0.24);
+    const heroDist1 = regime === 'storm' ? 11.5 + rng() * 2.8 : 9.4 + rng() * 2.8;
     const heroKind1 = regime === 'storm' && !this.compact ? 'anvil' : 'congestus';
-    const heroScale1 = heroKind1 === 'anvil' ? 2.55 + rng() * 0.35 : 2.15 + rng() * 0.42;
+    const heroScale1 = heroKind1 === 'anvil' ? 2.45 + rng() * 0.35 : 1.95 + rng() * 0.38;
     const h1x = Math.cos(heroAngle1) * heroDist1;
     const h1z = Math.sin(heroAngle1) * heroDist1;
-    tryAdd(heroKind1, h1x, h1z, heroScale1, 0.05, 1.04, 0.80, regime === 'storm');
+    tryAdd(heroKind1, h1x, h1z, heroScale1, 0.05, 1.04, 0.84, regime === 'storm');
 
     // Shoulder cloud nestled naturally next to Hero Cathedral A (forms an authentic multi-cell cloud bank!)
     const shoulderAngle = heroAngle1 + primarySide * (0.28 + rng() * 0.14);
-    const shoulderDist = heroDist1 + 1.8 + rng() * 2.6;
+    const shoulderDist = heroDist1 + 2.2 + rng() * 2.6;
     tryAdd(
       'humilis',
       Math.cos(shoulderAngle) * shoulderDist,
       Math.sin(shoulderAngle) * shoulderDist,
-      1.75 + rng() * 0.45,
+      1.65 + rng() * 0.42,
       0.08,
       0.98,
-      0.76
+      0.80
     );
 
     // Hero Cathedral B (opposite flank at a distinctly different depth & scale for natural perspective!)
-    const heroAngle2 = -Math.PI * 0.5 - primarySide * (0.22 + rng() * 0.30);
-    const heroDist2 = 12.2 + rng() * 4.2;
+    const heroAngle2 = -Math.PI * 0.5 - primarySide * (0.24 + rng() * 0.28);
+    const heroDist2 = 13.8 + rng() * 4.2;
     tryAdd(
       'congestus',
       Math.cos(heroAngle2) * heroDist2,
       Math.sin(heroAngle2) * heroDist2,
-      2.35 + rng() * 0.55,
+      2.15 + rng() * 0.48,
       0.10,
       1.02,
-      0.82
+      0.84
     );
 
-    // Close-in foreground fair-weather cumulus puff (gives dramatic overhead 3D parallax & Ground canopy!)
-    const nearAngle = -Math.PI * 0.5 - primarySide * (0.34 + rng() * 0.26);
-    const nearDist = 4.2 + rng() * 2.0;
+    // Mid-near fair-weather cumulus puff (natural high-altitude parallax without looming low over camera!)
+    const nearAngle = -Math.PI * 0.5 - primarySide * (0.36 + rng() * 0.24);
+    const nearDist = 6.2 + rng() * 2.2;
     tryAdd(
       'humilis',
       Math.cos(nearAngle) * nearDist,
       Math.sin(nearAngle) * nearDist,
-      1.35 + rng() * 0.42,
+      1.25 + rng() * 0.36,
       0.14,
       0.95,
-      0.78
+      0.82
     );
 
-    // Gentle high-canopy puff slightly closer on the opposite side (visible overhead when standing on Ground!)
+    // Secondary canopy puff at natural distance (prevents giant blurry overhead ceiling in S1/S4/S8!)
     const canopyAngle = -Math.PI * 0.5 + primarySide * (0.48 + rng() * 0.25);
-    const canopyDist = 3.2 + rng() * 1.6;
+    const canopyDist = 5.8 + rng() * 2.0;
     tryAdd(
       'humilis',
       Math.cos(canopyAngle) * canopyDist,
       Math.sin(canopyAngle) * canopyDist,
-      1.15 + rng() * 0.35,
+      1.12 + rng() * 0.32,
       0.18,
       0.92,
-      0.76
+      0.80
     );
 
     // Mid-far bridge cumulus cluster (15-21 km forward) seamlessly connecting Hero foreground to procedural horizon!
@@ -777,8 +778,13 @@ export class HeroCloudField {
 
     if (this.visibleList.length === 0) return 0;
 
-    // Exact back-to-front painter's sort (farther clouds drawn first -> exact premultiplied alpha compositing!)
-    this.visibleList.sort((a, b) => b.distSq - a.distSq);
+    // Exact back-to-front painter's sort, keeping at most 12 closest visible heroes to keep GPU < 8 ms!
+    this.visibleList.sort((a, b) => a.distSq - b.distSq);
+    const maxVisible = this.compact ? 8 : 12;
+    if (this.visibleList.length > maxVisible) {
+      this.visibleList.length = maxVisible;
+    }
+    this.visibleList.reverse();
 
     const u = this.material.uniforms;
     u.uSunDir.value.copy(opts.sunDir);
@@ -790,6 +796,7 @@ export class HeroCloudField {
     u.uAmbientTop.value.set(atm.ambientTop[0], atm.ambientTop[1], atm.ambientTop[2]);
     u.uAmbientBottom.value.set(atm.ambientBottom[0], atm.ambientBottom[1], atm.ambientBottom[2]);
     u.uOvercast.value = atm.overcast;
+    u.uTurbidity.value = atm.turbidity;
     u.uStorminess.value = atm.storminess;
     u.uWeatherTex.value = opts.weatherTex;
     u.uWindOffset.value.copy(opts.windOffset);
@@ -834,15 +841,16 @@ export class HeroCloudField {
       this.mesh.scale.set(inst.boxHalf.x * 2.0, inst.boxHalf.y * 2.0, inst.boxHalf.z * 2.0);
       this.mesh.updateMatrixWorld(true);
 
-      // Distance-adaptive primary steps: razor-sharp close-up, extra budget for massive Storm Anvils
-      const distLod = 1.0 - smoothstep(8.0, 26.0, dist);
-      const minSteps = inst.specKind === 'anvil' ? 46 : 32;
-      const steps = Math.max(minSteps, Math.round(opts.maxPrimarySteps * (0.56 + 0.44 * distLod)));
+      // Distance-adaptive primary steps: razor-sharp close-up, lean budget past 12 km for rock-solid >= 90 fps
+      const distLod = 1.0 - smoothstep(7.0, 24.0, dist);
+      const minSteps = inst.specKind === 'anvil' ? 42 : 26;
+      const steps = Math.max(minSteps, Math.round(opts.maxPrimarySteps * (0.48 + 0.42 * distLod)));
 
       u.uVolume.value = vol.texture;
       u.uBoxHalf.value.copy(inst.boxHalf);
       u.uDetailOffset.value.copy(inst.detailOffset);
       u.uPrimarySteps.value = steps;
+      u.uLightSteps.value = dist > 13.0 ? Math.min(opts.lightSteps, 4) : opts.lightSteps;
       u.uDensity.value = opts.density * inst.densityMul * 0.96;
       u.uDetail.value = Math.min(0.62, vol.spec.erosion * (0.65 + 0.65 * opts.detail));
       u.uDetailFreq.value = vol.spec.detailFreq;

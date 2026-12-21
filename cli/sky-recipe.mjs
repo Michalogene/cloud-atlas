@@ -4,10 +4,10 @@
  */
 
 export const TIME_PRESETS = {
-  dawn: { id: 'dawn', label: 'Dawn', timeOfDay: 6.22, sunElevation: 4.5, sunAzimuth: 146 },
+  dawn: { id: 'dawn', label: 'Dawn', timeOfDay: 6.32, sunElevation: 4.3, sunAzimuth: 146 },
   morning: { id: 'morning', label: 'Morning', timeOfDay: 9.25, sunElevation: 31.0, sunAzimuth: 158 },
   midday: { id: 'midday', label: 'Midday', timeOfDay: 12.6, sunElevation: 54.0, sunAzimuth: 172 },
-  golden: { id: 'golden', label: 'Golden Hour', timeOfDay: 17.65, sunElevation: 10.5, sunAzimuth: 188 },
+  golden: { id: 'golden', label: 'Golden Hour', timeOfDay: 18.24, sunElevation: 10.2, sunAzimuth: 192 },
   dusk: { id: 'dusk', label: 'Dusk', timeOfDay: 18.85, sunElevation: 2.0, sunAzimuth: 194 },
   bluehour: { id: 'bluehour', label: 'Blue Hour', timeOfDay: 19.48, sunElevation: -3.0, sunAzimuth: 198 },
 };

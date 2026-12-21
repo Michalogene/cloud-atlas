@@ -40,8 +40,8 @@ export const TIME_PRESETS: Record<TimePresetId, TimePreset> = {
     id: 'dawn',
     label: 'Dawn',
     shortLabel: 'Dawn',
-    timeOfDay: 6.22,
-    sunElevation: 4.5,
+    timeOfDay: 6.32,
+    sunElevation: 4.3,
     sunAzimuth: 146,
   },
   morning: {
@@ -64,9 +64,9 @@ export const TIME_PRESETS: Record<TimePresetId, TimePreset> = {
     id: 'golden',
     label: 'Golden Hour',
     shortLabel: 'Golden',
-    timeOfDay: 17.65,
-    sunElevation: 10.5,
-    sunAzimuth: 188,
+    timeOfDay: 18.24,
+    sunElevation: 10.2,
+    sunAzimuth: 192,
   },
   dusk: {
     id: 'dusk',

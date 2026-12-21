@@ -576,7 +576,7 @@ export class CloudEngine {
         uOvercast: { value: look.overcast },
         uExposure: { value: look.exposure },
         uSkyscapeMode: { value: initialParams.viewMode === 'skyscape' ? 1.0 : 0.0 },
-        uCirrusAmount: { value: 0.65 },
+        uCirrusAmount: { value: 0.78 },
         uStorminess: { value: 0.0 },
         uWeatherTex: { value: this.skyscapeSystem.getWeatherTexture() },
         uWindOffset: { value: this.skyscapeSystem.getWindOffset() },
@@ -692,6 +692,7 @@ export class CloudEngine {
         uAmbientTop: { value: new THREE.Vector3(...look.ambientTop) },
         uAmbientBottom: { value: new THREE.Vector3(...look.ambientBottom) },
         uOvercast: { value: look.overcast },
+        uTurbidity: { value: look.turbidity },
         uOpacityScale: { value: 1.0 },
         uDepthRange: { value: SINGLE_DEPTH_RANGE },
         uLightningIntensity: { value: 0.0 },
@@ -1415,6 +1416,7 @@ export class CloudEngine {
       cu.uAmbientTop.value.set(...singleLook.ambientTop);
       cu.uAmbientBottom.value.set(...singleLook.ambientBottom);
       cu.uOvercast.value = singleLook.overcast;
+      cu.uTurbidity.value = singleLook.turbidity;
       cu.uDensity.value = this.params.density;
       cu.uDetail.value = this.params.detail;
       cu.uDetailFreq.value = this.params.detailFreq;
@@ -1440,7 +1442,7 @@ export class CloudEngine {
     su.uOvercast.value = activeLook.overcast;
     su.uExposure.value = activeLook.exposure;
     su.uSkyscapeMode.value = isSkyscape ? 1.0 : 0.0;
-    su.uCirrusAmount.value = 0.65;
+    su.uCirrusAmount.value = 0.78;
     su.uStorminess.value = isSkyscape ? this.currentSkyAtm.storminess : 0.0;
     if (isSkyscape) {
       const ws = this.skyscapeSystem.getWeatherSeedUniforms();
@@ -1869,8 +1871,8 @@ export class CloudEngine {
           detail: this.params.detail,
           simTime: this.simTime,
           frameIndex: this.skyFrameCounter,
-          maxPrimarySteps: Math.min(quality.primary, 64),
-          lightSteps: Math.min(quality.light, 5),
+          maxPrimarySteps: Math.min(quality.primary, 56),
+          lightSteps: Math.min(quality.light, 4),
           lightningIntensity: lightning.intensity,
           lightningDir: lightning.dir,
           dt,
