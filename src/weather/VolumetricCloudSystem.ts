@@ -19,7 +19,7 @@ import {
   LightningController,
   SKY_CLOUD_BASE_KM,
 } from './WeatherSystem';
-import { DEFAULT_SKY_RECIPE, deriveSeedParams } from '../sky/SkyRecipe';
+import { CloudFormMode, DEFAULT_SKY_RECIPE, deriveSeedParams } from '../sky/SkyRecipe';
 
 export interface VolumetricCloudQuality {
   maxSteps: number;
@@ -66,6 +66,7 @@ export class VolumetricCloudSystem {
   private fluidLoading = false;
   private requestedTextureMode: SkyTextureMode = 'auto';
   private activeTextureSource: SkyTextureActiveSource = 'procedural';
+  private cloudFormMode: CloudFormMode = 'current';
   private onTextureSourceChanged?: (status: SkyTextureStatus) => void;
   private disposed = false;
   private readonly scene: THREE.Scene;
@@ -84,10 +85,12 @@ export class VolumetricCloudSystem {
     hdrEncodeScale: number,
     compact = false,
     initialTextureMode: SkyTextureMode = 'auto',
-    onTextureSourceChanged?: (status: SkyTextureStatus) => void
+    onTextureSourceChanged?: (status: SkyTextureStatus) => void,
+    initialCloudForm: CloudFormMode = 'current'
   ) {
     this.textures = createProceduralCloudTextures(renderer, compact);
     this.requestedTextureMode = initialTextureMode;
+    this.cloudFormMode = initialCloudForm;
     this.onTextureSourceChanged = onTextureSourceChanged;
     this.scene = new THREE.Scene();
 
@@ -122,6 +125,7 @@ export class VolumetricCloudSystem {
         uDensity: { value: 2.8 },
         uDetail: { value: 0.5 },
         uFluidMode: { value: 0.0 },
+        uCloudFormBillowy: { value: initialCloudForm === 'billowy' ? 1.0 : 0.0 },
         uWindOffset: { value: this.windOffset },
         uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
         uSeedShapeOffset: { value: new THREE.Vector3(0, 0, 0) },
@@ -225,6 +229,17 @@ export class VolumetricCloudSystem {
       return this.getTextureStatus();
     }
     return this.preloadFluidTextures(this.requestedTextureMode === 'fluid');
+  }
+
+  public setCloudForm(mode: CloudFormMode): CloudFormMode {
+    const normalized: CloudFormMode = mode === 'billowy' ? 'billowy' : 'current';
+    this.cloudFormMode = normalized;
+    this.material.uniforms.uCloudFormBillowy.value = normalized === 'billowy' ? 1.0 : 0.0;
+    return normalized;
+  }
+
+  public getCloudForm(): CloudFormMode {
+    return this.cloudFormMode;
   }
 
   public getTextureStatus(): SkyTextureStatus {

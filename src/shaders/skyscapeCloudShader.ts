@@ -51,6 +51,7 @@ uniform float uStorminess;      // 0..1
 uniform float uDensity;         // optical density multiplier
 uniform float uDetail;          // detail erosion strength 0..1
 uniform float uFluidMode;       // 0 = procedural sky-v3 (bit-exact), 1 = Navier-Stokes fluid sky-v4
+uniform float uCloudFormBillowy;// 0 = current (default, 100% unchanged), 1 = billowy partial cumulus
 uniform vec2 uWindOffset;       // km advected horizontal drift (unified world space)
 uniform vec2 uSeedWeatherOffset;// km deterministic per-seed weather shift
 uniform vec3 uSeedShapeOffset;  // 3D deterministic per-seed cloud volume offset
@@ -322,10 +323,20 @@ float evaluateCoarseFromWeather(
   // Preserve real optical-thickness contrast across overcast/storm undersides (never jam flat to 1.0!)
   float overcastBaseFloor = (0.28 + 0.34 * cellField + 0.18 * lowFbm + 0.10 * wm.z) * coreCeilingBand;
 
-  float shapeErode = (1.0 - lowFbm) * mix(0.44, 0.56, wm.w) * (1.0 - overcastLock * 0.34 * coreCeilingBand);
+  float billowyPartial =
+    uCloudFormBillowy *
+    (1.0 - deckness) *
+    (1.0 - overcastLock) *
+    (1.0 - smoothstep(0.15, 0.55, uStorminess));
+
+  float shapeErode =
+    (1.0 - lowFbm) *
+    mix(0.44, 0.56, wm.w) *
+    (1.0 - overcastLock * 0.34 * coreCeilingBand) *
+    mix(1.0, 0.68, billowyPartial);
   float baseShape = max(shape.r, mix(0.0, overcastBaseFloor, overcastLock));
   float baseCloud = remap(baseShape, shapeErode, 1.0, 0.0, 1.0) * hGrad;
-  float covCut = mix(0.66, 0.10, effCov);
+  float covCut = mix(mix(0.66, 0.72, billowyPartial), 0.10, effCov);
   float d = remap(baseCloud, covCut * (1.0 - effCov * 0.74), 1.0, 0.0, 1.0) * mix(0.90, 1.12, effCov);
   d = smoothstep(0.025, 0.34, d) * mix(0.76, 1.0, d);
   float opticalVar = mix(1.0, mix(0.72, 1.28, cellField), deckness);
@@ -426,14 +437,24 @@ float sampleCloudDensityFromWeather(
   float overcastBaseFloor =
     (0.28 + 0.34 * cellField + 0.18 * lowFbm + 0.10 * heightField) * coreCeilingBand;
 
-  float shapeErode = (1.0 - lowFbm) * mix(0.44, 0.56, localType) * (1.0 - overcastLock * 0.34 * coreCeilingBand);
+  float billowyPartial =
+    uCloudFormBillowy *
+    (1.0 - deckness) *
+    (1.0 - overcastLock) *
+    (1.0 - smoothstep(0.15, 0.55, uStorminess));
+
+  float shapeErode =
+    (1.0 - lowFbm) *
+    mix(0.44, 0.56, localType) *
+    (1.0 - overcastLock * 0.34 * coreCeilingBand) *
+    mix(1.0, 0.68, billowyPartial);
   float baseShape = max(shape.r, mix(0.0, overcastBaseFloor, overcastLock));
   float baseCloud = remap(baseShape, shapeErode, 1.0, 0.0, 1.0) * hGrad;
 
-  float covCut = mix(0.66, 0.10, effCov);
+  float covCut = mix(mix(0.66, 0.72, billowyPartial), 0.10, effCov);
   float baseMass = remap(baseCloud, covCut * (1.0 - effCov * 0.74), 1.0, 0.0, 1.0);
   // Suppress isolated sub-threshold confetti polka-dots in Broken/Fair skies (S2) while keeping natural wisps
-  baseMass *= smoothstep(0.036, 0.145, baseMass);
+  baseMass *= smoothstep(mix(0.036, 0.085, billowyPartial), mix(0.145, 0.23, billowyPartial), baseMass);
   baseMass = clamp(baseMass * mix(0.90, 1.12, effCov), 0.0, 1.0);
   if (baseMass <= 0.004) return 0.0;
 
@@ -446,10 +467,10 @@ float sampleCloudDensityFromWeather(
     vec3 pAdv = vec3(p.x + uWindOffset.x, p.y, p.z + uWindOffset.y);
     vec3 windShear = vec3(0.38, 0.0, 0.22) * (hNorm * hNorm);
     vec3 swirlSrc = mix(shape.gba, vec3(shape.r, shape.g, shape.r * 0.5 + shape.b * 0.5), uFluidMode);
-    vec3 swirlWarp = (swirlSrc - 0.5) * mix(0.42, 0.24, uFluidMode);
+    vec3 swirlWarp = (swirlSrc - 0.5) * mix(0.42, 0.24, uFluidMode) * mix(1.0, 0.65, billowyPartial);
     vec3 detailPos = pAdv + windShear * 1.1 + swirlWarp + uSeedShapeOffset * 0.5;
     vec2 detRotXZ = WEATHER_ROT_B * detailPos.xz;
-    vec3 detailCoord = vec3(detRotXZ.x, detailPos.y, detRotXZ.y) * mix(1.18, 1.04, uFluidMode);
+    vec3 detailCoord = vec3(detRotXZ.x, detailPos.y, detRotXZ.y) * mix(1.18, 1.04, uFluidMode) * mix(1.0, 0.76, billowyPartial);
     outDetCoord = detailCoord;
 
     // Octave 1 (96^3 Worley): primary billowing cauliflower lobes & stratocumulus underside pouches
@@ -457,9 +478,9 @@ float sampleCloudDensityFromWeather(
     vec4 det = textureLod(uDetailTex, detailCoord, 0.0);
     float fineOctW = smoothstep(32.0, 7.0, tDist);
     float midOctW = smoothstep(54.0, 14.0, tDist);
-    float wR = 0.50;
-    float wG = 0.32 * mix(0.45, 1.0, midOctW);
-    float wB = 0.18 * mix(0.20, 1.0, fineOctW);
+    float wR = mix(0.50, 0.68, billowyPartial);
+    float wG = 0.32 * mix(0.45, 1.0, midOctW) * mix(1.0, 0.70, billowyPartial);
+    float wB = 0.18 * mix(0.20, 1.0, fineOctW) * mix(1.0, 0.42, billowyPartial);
     float detFbm = (det.r * wR + det.g * wG + det.b * wB) / (wR + wG + wB);
     outDetFbm = detFbm;
 
@@ -474,7 +495,15 @@ float sampleCloudDensityFromWeather(
       max(overcastLock * 0.68, deckUnderBand * 0.84)
     );
     float topBillow = smoothstep(0.45, 0.90, hRel);
-    float erodeAmt = detCarve * mix(0.56, 0.74, deckUnderBand) * mix(1.0, 0.96, uFluidMode) * uDetail * detailLod * shellMask * (1.0 + 0.36 * topBillow);
+    float erodeAmt =
+      detCarve *
+      mix(0.56, 0.74, deckUnderBand) *
+      mix(1.0, 0.96, uFluidMode) *
+      mix(1.0, 0.58, billowyPartial) *
+      uDetail *
+      detailLod *
+      shellMask *
+      (1.0 + mix(0.36, 0.18, billowyPartial) * topBillow);
     float carved = remap(baseMass, erodeAmt, 1.0, 0.0, 1.0);
 
     // Octave 2 (Nyquist-clean fade out to 24 km): crisp close/mid turbulent micro-relief without border speckles!
@@ -484,11 +513,11 @@ float sampleCloudDensityFromWeather(
       smoothstep(0.05, 0.24, transmittance) *
       smoothstep(0.02, 0.10, shellMask);
     if (medW > 0.005) {
-      vec3 hiCoord = detailCoord * 2.55 + vec3(0.17, -0.09, 0.23);
+      vec3 hiCoord = detailCoord * mix(2.55, 2.05, billowyPartial) + vec3(0.17, -0.09, 0.23);
       vec4 hi = textureLod(uDetailTex, hiCoord, 0.0);
       float hiOct2 = smoothstep(14.0, 2.5, tDist);
       microFbm = (hi.r * 0.52 + hi.g * 0.32 + hi.b * (0.16 * hiOct2)) / (0.84 + 0.16 * hiOct2);
-      float hiAmp = mix(0.42, 0.68, max(deckUnderBand, uStorminess * 0.85)) * mix(1.0, 0.94, uFluidMode);
+      float hiAmp = mix(0.42, 0.68, max(deckUnderBand, uStorminess * 0.85)) * mix(1.0, 0.94, uFluidMode) * mix(1.0, 0.52, billowyPartial);
       // Gate micro-relief strictly inside existing sculpted cloud mass so zero isolated dots spawn in empty fringe air
       float massGate = smoothstep(0.025, 0.18, carved);
       float hiRelief = (microFbm - 0.48) * hiAmp * uDetail * shellMask * medW * massGate;
@@ -518,14 +547,14 @@ float sampleCloudDensityFromWeather(
     outMicroFbm = microFbm;
 
     // Regime A: Graded sculpted convective core (wider physical transition eliminates scissor-cut edges!)
-    float edgeHi = mix(0.42, 0.26, smoothstep(0.10, 0.76, hRel));
+    float edgeHi = mix(0.42, 0.26, smoothstep(0.10, 0.76, hRel)) * mix(1.0, 0.78, billowyPartial);
     edgeHi = mix(edgeHi, 0.48, deckUnderBand * 0.55);
     float firmCore = smoothstep(0.012, edgeHi, carved) * mix(0.70, 1.0, carved);
 
     // Regime B: Natural turbulent entrainment vapor margin (softly feathers partial-coverage edges!)
     float wispNoise = mix(0.24, 0.96, microFbm * 0.48 + det.a * 0.52);
     float vaporEnv = smoothstep(0.003, 0.22, carved) * (1.0 - smoothstep(0.16, 0.74, firmCore));
-    float vaporStrength = mix(0.26, 0.16, topBillow) * detailLod;
+    float vaporStrength = mix(0.26, 0.16, topBillow) * detailLod * mix(1.0, 0.62, billowyPartial);
     float vaporFringe = carved * vaporEnv * wispNoise * vaporStrength;
 
     float sculpted = clamp(firmCore + vaporFringe * (1.0 - firmCore * 0.82), 0.0, 1.0);

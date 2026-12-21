@@ -39,7 +39,7 @@ import {
   evaluateWeatherAtmosphere,
   evaluateWeatherTimelapse,
 } from '../weather/WeatherSystem';
-import { SkyRecipe, clamp } from '../sky/SkyRecipe';
+import { CloudFormMode, SkyRecipe, clamp } from '../sky/SkyRecipe';
 
 interface QualityConfigEntry {
   primary: number;
@@ -417,7 +417,8 @@ export class CloudEngine {
     onTimelapseSync?: (update: TimelapseSyncUpdate) => void,
     onSunDrag?: (sunElevation: number, sunAzimuth: number) => void,
     onSunScreenUpdate?: (state: SunScreenState) => void,
-    initialSkyTextureMode: SkyTextureMode = 'auto'
+    initialSkyTextureMode: SkyTextureMode = 'auto',
+    initialCloudForm: CloudFormMode = 'current'
   ) {
     this.canvas = canvas;
     this.params = { ...initialParams };
@@ -557,7 +558,8 @@ export class CloudEngine {
       () => {
         this.historyValid = false;
         this.paramMotion = 1.0;
-      }
+      },
+      initialCloudForm
     );
     this.skyscapeSystem.applySeed(initialParams.seed);
 
@@ -1130,6 +1132,17 @@ export class CloudEngine {
 
   public getSkyTextureStatus(): SkyTextureStatus {
     return this.skyscapeSystem.getTextureStatus();
+  }
+
+  public setCloudForm(mode: CloudFormMode): CloudFormMode {
+    const next = this.skyscapeSystem.setCloudForm(mode);
+    this.historyValid = false;
+    this.paramMotion = 1.0;
+    return next;
+  }
+
+  public getCloudForm(): CloudFormMode {
+    return this.skyscapeSystem.getCloudForm();
   }
 
   /**

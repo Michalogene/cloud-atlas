@@ -24,6 +24,7 @@ import {
   formatTimeOfDay,
 } from './weather/WeatherSystem';
 import {
+  CloudFormMode,
   SkyRecipe,
   SkyTextureMode,
   TIME_PRESETS,
@@ -109,11 +110,12 @@ function buildInitialState(): {
   hasUrlParams: boolean;
   initialVolumeId: string | null;
   skyTextureMode: SkyTextureMode;
+  cloudForm: CloudFormMode;
   isMobile: boolean;
 } {
   const isMobile = detectIsMobile();
   const search = typeof window !== 'undefined' ? window.location.search || window.location.hash : '';
-  const { recipe, hasUrlParams, initialMode, initialVolumeId, skyTextureMode } = decodeRecipeFromSearch(search);
+  const { recipe, hasUrlParams, initialMode, initialVolumeId, skyTextureMode, cloudForm } = decodeRecipeFromSearch(search);
 
   const params: RenderParams = {
     viewMode: initialMode,
@@ -145,7 +147,7 @@ function buildInitialState(): {
     turntable: !hasUrlParams && initialMode === 'single',
   };
 
-  return { params, initialRecipe: recipe, hasUrlParams, initialVolumeId, skyTextureMode, isMobile };
+  return { params, initialRecipe: recipe, hasUrlParams, initialVolumeId, skyTextureMode, cloudForm, isMobile };
 }
 
 function formatResolution(res: [number, number, number]): string {
@@ -262,6 +264,7 @@ interface SkyFactoryBridge {
   setHudVisible: (visible: boolean) => void;
   setSkyTextureSource: (mode: SkyTextureMode) => Promise<SkyTextureStatus>;
   getSkyTextureStatus: () => SkyTextureStatus;
+  setCloudForm: (mode: CloudFormMode) => CloudFormMode;
   renderConverged: (frames?: number) => void;
   renderHDRBase64: (width?: number, height?: number, samples?: number) => {
     base64: string;
@@ -462,7 +465,8 @@ function App() {
             return sunState;
           });
         },
-        boot.skyTextureMode
+        boot.skyTextureMode,
+        boot.cloudForm
       );
 
       if (boot.params.viewMode === 'skyscape') {
@@ -540,6 +544,7 @@ function App() {
         },
         setSkyTextureSource: (mode: SkyTextureMode) => engine.setSkyTextureMode(mode),
         getSkyTextureStatus: () => engine.getSkyTextureStatus(),
+        setCloudForm: (mode: CloudFormMode) => engine.setCloudForm(mode),
         renderConverged: (frames = 14) => {
           engine.renderConvergedFrames(frames);
         },

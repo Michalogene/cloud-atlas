@@ -7,6 +7,7 @@ export type WeatherRegime = 'fair' | 'broken' | 'overcast' | 'storm';
 export type AltitudePresetId = 'ground' | 'below' | 'inside' | 'above';
 export type TimePresetId = 'dawn' | 'morning' | 'midday' | 'golden' | 'dusk' | 'bluehour';
 export type SkyTextureMode = 'auto' | 'procedural' | 'fluid';
+export type CloudFormMode = 'current' | 'billowy';
 
 export interface SkyRecipe {
   seed: number;            // 1..999999 deterministic cloud topology & street orientation
@@ -235,11 +236,12 @@ export function decodeRecipeFromSearch(search: string): {
   initialMode: 'skyscape' | 'single';
   initialVolumeId: string | null;
   skyTextureMode: SkyTextureMode;
+  cloudForm: CloudFormMode;
 } {
   const raw = search.startsWith('?') || search.startsWith('#') ? search.slice(1) : search;
   const sp = new URLSearchParams(raw);
   const modeParam = sp.get('mode');
-  const skyOnlyKeys = ['seed', 'time', 'preset', 'regime', 'cov', 'brk', 'type', 'alt', 'wind', 'skytex'];
+  const skyOnlyKeys = ['seed', 'time', 'preset', 'regime', 'cov', 'brk', 'type', 'alt', 'wind', 'skytex', 'cloudform'];
   const hasSkyParams = skyOnlyKeys.some((k) => sp.has(k));
   let initialMode: 'skyscape' | 'single' = 'single';
   if (modeParam === 'sky' || modeParam === 'skyscape') {
@@ -259,7 +261,10 @@ export function decodeRecipeFromSearch(search: string): {
     skyTextureMode = 'fluid';
   }
 
-  const keys = ['mode', 'vol', 'seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch', 'skytex'];
+  const rawCloudForm = sp.get('cloudform')?.trim().toLowerCase() ?? '';
+  const cloudForm: CloudFormMode = rawCloudForm === 'billowy' ? 'billowy' : 'current';
+
+  const keys = ['mode', 'vol', 'seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch', 'skytex', 'cloudform'];
   const hasUrlParams = keys.some((k) => sp.has(k));
 
   const recipe: SkyRecipe = { ...DEFAULT_SKY_RECIPE };
@@ -267,7 +272,7 @@ export function decodeRecipeFromSearch(search: string): {
     const solar = computeSolarAngles(recipe.timeOfDay);
     recipe.sunElevation = solar.sunElevation;
     recipe.sunAzimuth = solar.sunAzimuth;
-    return { recipe, hasUrlParams: false, initialMode, initialVolumeId, skyTextureMode };
+    return { recipe, hasUrlParams: false, initialMode, initialVolumeId, skyTextureMode, cloudForm };
   }
 
   if (sp.has('seed')) recipe.seed = normalizeSeed(sp.get('seed'));
@@ -327,7 +332,7 @@ export function decodeRecipeFromSearch(search: string): {
   const pitch = num('pitch');
   if (pitch !== null) recipe.pitchDeg = clamp(pitch, -80, 80);
 
-  return { recipe, hasUrlParams: true, initialMode, initialVolumeId, skyTextureMode };
+  return { recipe, hasUrlParams: true, initialMode, initialVolumeId, skyTextureMode, cloudForm };
 }
 
 /**
