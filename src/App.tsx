@@ -306,6 +306,7 @@ function App() {
   const [panelOpen, setPanelOpen] = useState<boolean>(false);
   const [exportOpen, setExportOpen] = useState<boolean>(false);
   const [hudVisible, setHudVisible] = useState<boolean>(true);
+  const [cloudForm, setCloudFormState] = useState<CloudFormMode>(boot.cloudForm);
   const [sweeping, setSweeping] = useState<boolean>(false);
   const [exportStatus, setExportStatus] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -544,7 +545,11 @@ function App() {
         },
         setSkyTextureSource: (mode: SkyTextureMode) => engine.setSkyTextureMode(mode),
         getSkyTextureStatus: () => engine.getSkyTextureStatus(),
-        setCloudForm: (mode: CloudFormMode) => engine.setCloudForm(mode),
+        setCloudForm: (mode: CloudFormMode) => {
+          const next = engine.setCloudForm(mode);
+          setCloudFormState(next);
+          return next;
+        },
         renderConverged: (frames = 14) => {
           engine.renderConvergedFrames(frames);
         },
@@ -1017,6 +1022,34 @@ function App() {
               Sky
             </button>
           </div>
+          {params.viewMode === 'skyscape' && (
+            <div className="mode-pill glass" role="tablist" aria-label="Cloud form">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={cloudForm === 'current'}
+                className={`mode-btn ${cloudForm === 'current' ? 'is-active' : ''}`}
+                onClick={() => {
+                  const next = engineRef.current?.setCloudForm('current') ?? 'current';
+                  setCloudFormState(next);
+                }}
+              >
+                Current
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={cloudForm === 'billowy'}
+                className={`mode-btn ${cloudForm === 'billowy' ? 'is-active' : ''}`}
+                onClick={() => {
+                  const next = engineRef.current?.setCloudForm('billowy') ?? 'billowy';
+                  setCloudFormState(next);
+                }}
+              >
+                Billowy
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="top-right">
