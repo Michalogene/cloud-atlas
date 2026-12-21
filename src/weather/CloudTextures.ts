@@ -272,73 +272,137 @@ void main() {
   vec2 sB = fract(uSeedVec.zw * 0.193);
   vec2 sC = fract(vec2(uSeedVec.x + uSeedVec.z, uSeedVec.y - uSeedVec.w) * 0.113);
 
-  // Periodic domain warp for organic wind-swept cloud streets & non-geometric hole silhouettes
+  // Periodic multi-scale domain warp for organic wind-swept cloud streets & non-geometric silhouettes
   vec2 warp = vec2(
-    perlinFbm2D(fract(uv + sA + vec2(0.13, 0.41)), 4.0) - 0.5,
-    perlinFbm2D(fract(uv + sB + vec2(0.71, 0.29)), 4.0) - 0.5
+    perlinFbm2D(fract(uv + sA + vec2(0.13, 0.41)), 3.0) - 0.5,
+    perlinFbm2D(fract(uv + sB + vec2(0.71, 0.29)), 3.0) - 0.5
+  );
+  vec2 medWarp = vec2(
+    perlin2D(fract(uv + sC + vec2(0.37, 0.62)), 7.0) - 0.5,
+    perlin2D(fract(uv + sA + vec2(0.81, 0.14)), 7.0) - 0.5
   );
   vec2 fineWarp = vec2(
-    perlin2D(fract(uv + sC + vec2(0.52, 0.18)), 10.0) - 0.5,
-    perlin2D(fract(uv + sA + vec2(0.24, 0.83)), 10.0) - 0.5
+    perlin2D(fract(uv + sC + vec2(0.52, 0.18)), 13.0) - 0.5,
+    perlin2D(fract(uv + sA + vec2(0.24, 0.83)), 13.0) - 0.5
   );
 
-  // R: Hierarchical Macro Coverage Field (giant cathedral cumulus cores + flanking shoulders + crisp detached fractus)
-  vec2 covUv = fract(uv + sA + warp * 0.14);
+  // R: Hierarchical Macro Coverage Field (synoptic frontal banks + cathedral clusters + detached fractus)
+  // Low-frequency synoptic swell (period 2 & 4 over 85 km tile) creates broad clear corridors vs dense banks
+  vec2 covUv = fract(uv + sA + warp * 0.19 + medWarp * 0.05);
+  float covSynoptic = perlinFbm2D(fract(uv + sA * 0.7 + warp * 0.12), 2.0);
   float covMacro = perlinFbm2D(covUv, 4.0);
-  float covMed = perlinFbm2D(fract(uv + sB + warp * 0.09 + vec2(0.37, 0.19)), 9.0);
-  vec2 covCell = voronoi2D(fract(uv + sC + warp * 0.10), 6.0);
-  float cellBillow = pow(clamp(1.0 - covCell.x * 1.18, 0.0, 1.0), 0.85);
+  float covMed = perlinFbm2D(fract(uv + sB + warp * 0.13 + medWarp * 0.04 + vec2(0.37, 0.19)), 8.0);
+  vec2 covCell = voronoi2D(fract(uv + sC + warp * 0.14 + medWarp * 0.04), 7.0);
+  float cellBillow = pow(clamp(1.0 - covCell.x * 1.15, 0.0, 1.0), 0.85) * (0.55 + 0.45 * covCell.y);
   // Small satellite fair-weather fractus cloudlets around big cumulus clusters
-  vec2 fractusCell = voronoi2D(fract(uv + sA + fineWarp * 0.06 + vec2(0.57, 0.13)), 15.0);
-  float fractus = smoothstep(0.55, 0.95, clamp(1.0 - fractusCell.x * 1.45, 0.0, 1.0)) * smoothstep(0.45, 0.85, fractusCell.y) * 0.28;
+  vec2 fractusCell = voronoi2D(fract(uv + sA + fineWarp * 0.07 + vec2(0.57, 0.13)), 15.0);
+  float fractus = smoothstep(0.54, 0.94, clamp(1.0 - fractusCell.x * 1.42, 0.0, 1.0)) * smoothstep(0.42, 0.86, fractusCell.y) * 0.24;
 
-  // Closed-cell stratocumulus lattice (~1.6 km cells): ties coverage to the same billow cells that raise
-  // domes in B, so merging decks form organized cellular billows instead of a uniform slab
-  vec2 scCell = voronoi2D(fract(uv + sB + warp * 0.08 + fineWarp * 0.03 + vec2(0.66, 0.42)), 23.0);
-  float scBillow = pow(clamp(1.0 - scCell.x * 1.30, 0.0, 1.0), 0.70);
+  // Multi-scale warped cellular stratocumulus (replaces uniform period-23 egg-carton lattice):
+  // blends irregular 9-cell, 15-cell & ridged 11-cell structures modulated by synoptic envelopes
+  vec2 scWarpUv = fract(uv + sB + warp * 0.15 + medWarp * 0.06 + fineWarp * 0.03 + vec2(0.66, 0.42));
+  vec2 scLo = voronoi2D(scWarpUv, 9.0);
+  vec2 scHi = voronoi2D(fract(scWarpUv + vec2(0.31, 0.73) + fineWarp * 0.03), 17.0);
+  float scLoB = pow(clamp(1.0 - scLo.x * 1.24, 0.0, 1.0), 0.78) * (0.52 + 0.48 * scLo.y);
+  float scHiB = pow(clamp(1.0 - scHi.x * 1.28, 0.0, 1.0), 0.75) * (0.48 + 0.52 * scHi.y);
+  float scScaleMix = smoothstep(0.28, 0.72, perlin2D(fract(uv + sC + warp * 0.10), 4.0));
+  float scBillow = mix(scLoB, scHiB, scScaleMix * 0.58 + 0.18);
 
-  float wCell = clamp(uCellMix, 0.20, 0.56);
-  float wMacro = (1.0 - wCell) * 0.62;
-  float wMed = (1.0 - wCell) * 0.38;
-  float coverageField = covMacro * wMacro + covMed * wMed + cellBillow * wCell + fractus;
-  // Zero-mean cellular modulation (keeps the coverage-slider calibration intact)
-  coverageField += (scBillow - 0.5) * 0.07;
+  float wCell = clamp(uCellMix, 0.18, 0.50);
+  float wSyn = (1.0 - wCell) * 0.34;
+  float wMacro = (1.0 - wCell) * 0.40;
+  float wMed = (1.0 - wCell) * 0.26;
+  float coverageField = covSynoptic * wSyn + covMacro * wMacro + covMed * wMed + cellBillow * wCell + fractus;
+  // Subtle zero-mean multi-scale cellular modulation (no periodic rows!)
+  coverageField += (scBillow - 0.44) * 0.065;
   coverageField = remap(coverageField, 0.20, 0.76, 0.0, 1.0);
 
-  // G: Volumetric Holes / Breaks Carve Field
-  vec2 holeUvA = fract(uv + sB + warp * 0.14 + fineWarp * 0.048);
-  vec2 vLarge = voronoi2D(holeUvA, 4.0);
-  float largeHole = mix(1.0, clamp(vLarge.x * 1.52, 0.0, 1.0), smoothstep(0.14, 0.38, vLarge.y));
+  // G: Volumetric Holes / Breaks Carve Field (wide canyons + secondary openings)
+  vec2 holeUvA = fract(uv + sB + warp * 0.18 + fineWarp * 0.05);
+  vec2 vLarge = voronoi2D(holeUvA, 3.0);
+  float largeHole = mix(1.0, clamp(vLarge.x * 1.56, 0.0, 1.0), smoothstep(0.12, 0.36, vLarge.y));
 
-  vec2 holeUvB = fract(uv + sC + vec2(0.41, 0.67) + warp * 0.11 + fineWarp * 0.042);
-  vec2 vMed = voronoi2D(holeUvB, 9.0);
-  float medHole = mix(1.0, clamp(vMed.x * 1.72, 0.0, 1.0), smoothstep(0.28, 0.56, vMed.y));
+  vec2 holeUvB = fract(uv + sC + vec2(0.41, 0.67) + warp * 0.13 + fineWarp * 0.045);
+  vec2 vMed = voronoi2D(holeUvB, 8.0);
+  float medHole = mix(1.0, clamp(vMed.x * 1.72, 0.0, 1.0), smoothstep(0.26, 0.54, vMed.y));
 
-  float edgePerturb = (perlinFbm2D(fract(uv + sA + vec2(0.19, 0.77)), 12.0) - 0.5) * 0.28;
+  float edgePerturb = (perlinFbm2D(fract(uv + sA + vec2(0.19, 0.77)), 11.0) - 0.5) * 0.28;
   float holeField = clamp(min(largeHole, medHole * 1.04) + edgePerturb, 0.0, 1.0);
 
   // B: Multi-scale Cloud Top Relief (sea-of-clouds seen from above):
-  //   macro swells (~7 km) + cathedral domes (~3.7 km) + stratocumulus billow domes (~1.6 km, shared with R)
-  //   + ridged convergence lines (crests & deep shaded valleys) + subtle undulatus rolls
-  vec2 hUv = fract(uv + sC + warp * 0.09 + vec2(0.61, 0.23));
-  float hMacro = perlinFbm2D(hUv, 5.0);
-  vec2 hCell = voronoi2D(fract(uv + sA + warp * 0.07 + vec2(0.28, 0.54)), 10.0);
-  float hDome = pow(clamp(1.0 - hCell.x * 1.12, 0.0, 1.0), 0.85);
-  float ridgeN = perlinFbm2D(fract(uv + sB + warp * 0.12 + vec2(0.09, 0.71)), 7.0);
+  //   macro frontal swells + irregular convective towers + warped multi-scale billow domes + ridged crests
+  //   + STRICTLY PERIODIC integer-cycle undulatus rolls (zero v=0/1 tile seam!)
+  vec2 hUv = fract(uv + sC + warp * 0.14 + vec2(0.61, 0.23));
+  float hMacro = perlinFbm2D(hUv, 3.0);
+  vec2 hCellA = voronoi2D(fract(uv + sA + warp * 0.12 + vec2(0.28, 0.54)), 7.0);
+  vec2 hCellB = voronoi2D(fract(uv + sB + warp * 0.09 + vec2(0.73, 0.19)), 14.0);
+  float hDome =
+    pow(clamp(1.0 - hCellA.x * 1.12, 0.0, 1.0), 0.85) * (0.45 + 0.55 * hCellA.y) * 0.62 +
+    pow(clamp(1.0 - hCellB.x * 1.16, 0.0, 1.0), 0.82) * (0.40 + 0.60 * hCellB.y) * 0.38;
+  float ridgeN = perlinFbm2D(fract(uv + sB + warp * 0.15 + vec2(0.09, 0.71)), 6.0);
   float ridge = 1.0 - abs(ridgeN * 2.0 - 1.0);
   ridge = ridge * ridge;
-  // Subtle atmospheric wave rolls (undulatus) add rich 3D undulation to overcast ceilings!
-  float undulatus = sin((uv.x * 18.0 + uv.y * 7.0 + warp.x * 4.5) * 6.2831853 * 0.5) * 0.5 + 0.5;
+  // Strictly periodic atmospheric wave rolls: integer multiples of 2*PI in both uv.x and uv.y, masked regionally
+  float undMask = smoothstep(0.35, 0.75, perlin2D(fract(uv + sA + vec2(0.45, 0.17)), 3.0));
+  float undulatus = (sin((uv.x * 6.0 + uv.y * 3.0 + warp.x * 2.4 + medWarp.y * 0.6) * 6.2831853) * 0.5 + 0.5) * undMask;
   float heightField =
-    hMacro * 0.30 + hDome * 0.32 + scBillow * 0.18 + ridge * 0.14 + undulatus * 0.06;
-  heightField = remap(heightField, 0.16, 0.80, 0.0, 1.0);
-  // Gentle S-curve: more decisive tall domes vs deep valleys without clipping the range
-  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.55 + heightField * 0.45;
+    hMacro * 0.30 + hDome * 0.34 + scBillow * 0.16 + ridge * 0.15 + undulatus * 0.05;
+  heightField = remap(heightField, 0.15, 0.78, 0.0, 1.0);
+  // Gentle S-curve: decisive tall towers vs deep valleys without clipping
+  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.58 + heightField * 0.42;
 
-  // A: Local Cloud Type / Moisture modulation
-  float typeField = perlinFbm2D(fract(uv + sB + vec2(0.83, 0.11)), 3.0);
+  // A: Local Cloud Type / Synoptic Moisture Variation
+  float typeField = perlinFbm2D(fract(uv + sB + warp * 0.10 + vec2(0.83, 0.11)), 3.0);
 
   fragColor = vec4(coverageField, holeField, heightField, typeField);
+}
+`;
+
+// Lightweight GPU-baked 64x64 RGBA8 tileable Blue Noise texture (< 0.2 ms GPU, 0 ms CPU boot, 16 KB VRAM).
+// Applies a 5x5 toroidal Gaussian high-pass filter to 4 independent integer-hashed white noise fields,
+// then equalizes back to uniform [0..1] via smooth Gaussian CDF -> clean blue-noise spatial spectrum!
+const BLUE_NOISE_2D_BAKE_FRAGMENT = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+const float BN_SIZE = 64.0;
+
+float pcgHash(uvec2 p, uint seed) {
+  uint h = p.x * 374761393u + p.y * 668265263u + seed * 1442695041u;
+  h = (h ^ (h >> 13u)) * 1274126177u;
+  h = h ^ (h >> 16u);
+  return float(h & 0x00ffffffu) * (1.0 / 16777216.0);
+}
+
+float blueChannel(ivec2 base, uint seed) {
+  float center = 0.0;
+  float blur = 0.0;
+  float wSum = 0.0;
+  for (int dy = -2; dy <= 2; dy++) {
+    for (int dx = -2; dx <= 2; dx++) {
+      ivec2 q = (base + ivec2(dx, dy) + 64) & 63;
+      float v = pcgHash(uvec2(q), seed);
+      float r2 = float(dx * dx + dy * dy);
+      float w = exp(-r2 * 0.42);
+      if (dx == 0 && dy == 0) center = v;
+      blur += v * w;
+      wSum += w;
+    }
+  }
+  float hp = center - (blur / wSum);
+  // Gaussian CDF approximation maps zero-mean high-pass residual cleanly to uniform [0..1]
+  return clamp(0.5 + 0.5 * tanh(hp * 2.95), 0.0, 1.0);
+}
+
+void main() {
+  ivec2 ip = ivec2(floor(vUv * BN_SIZE)) & 63;
+  fragColor = vec4(
+    blueChannel(ip, 17u),
+    blueChannel(ip, 53u),
+    blueChannel(ip, 97u),
+    blueChannel(ip, 149u)
+  );
 }
 `;
 
@@ -346,6 +410,7 @@ export interface ProceduralCloudTextures {
   shapeTex: THREE.Data3DTexture;
   detailTex: THREE.Data3DTexture;
   weatherTex: THREE.Texture;
+  blueNoiseTex: THREE.Texture;
   rebakeWeather: (seedVec: [number, number, number, number], cellMix: number) => void;
   dispose: () => void;
 }
@@ -503,10 +568,47 @@ function createWeatherBaker(
   };
 }
 
+function bakeBlueNoise2DOnGPU(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
+  const rt = new THREE.WebGLRenderTarget(64, 64, {
+    format: THREE.RGBAFormat,
+    type: THREE.UnsignedByteType,
+    minFilter: THREE.NearestFilter,
+    magFilter: THREE.NearestFilter,
+    wrapS: THREE.RepeatWrapping,
+    wrapT: THREE.RepeatWrapping,
+    depthBuffer: false,
+    stencilBuffer: false,
+    generateMipmaps: false,
+  });
+
+  const scene = new THREE.Scene();
+  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const geom = makeFullscreenTriangle();
+  const mat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: BAKE_VERTEX_SHADER,
+    fragmentShader: BLUE_NOISE_2D_BAKE_FRAGMENT,
+    depthTest: false,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.frustumCulled = false;
+  scene.add(mesh);
+
+  const prevTarget = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt);
+  renderer.render(scene, cam);
+  renderer.setRenderTarget(prevTarget);
+
+  geom.dispose();
+  mat.dispose();
+  return rt;
+}
+
 /**
  * Generates the procedural 3D/2D volumetric cloud texture suite on the GPU.
- * - Desktop (`compact = false`): 128³ shape (8 MB) + 96³ detail (3.4 MB, Single-mode parity!) + 1024² weather (4 MB) ≈ 15.4 MB VRAM
- * - Mobile (`compact = true`):   96³ shape (3.4 MB) + 48³ detail (0.43 MB) + 512² weather (1 MB) ≈ 4.8 MB VRAM
+ * - Desktop (`compact = false`): 128³ shape (8 MB) + 96³ detail (3.4 MB) + 512² weather (1 MB) + 64² blue noise (16 KB)
+ * - Mobile (`compact = true`):   96³ shape (3.4 MB) + 48³ detail (0.43 MB) + 512² weather (1 MB) + 64² blue noise (16 KB)
  */
 export function createProceduralCloudTextures(
   renderer: THREE.WebGLRenderer,
@@ -519,16 +621,19 @@ export function createProceduralCloudTextures(
     ? bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 48, 8, 6)
     : bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 96, 12, 8);
   const weatherBaker = createWeatherBaker(renderer, 512);
+  const blueNoiseRT = bakeBlueNoise2DOnGPU(renderer);
 
   return {
     shapeTex,
     detailTex,
     weatherTex: weatherBaker.rt.texture,
+    blueNoiseTex: blueNoiseRT.texture,
     rebakeWeather: weatherBaker.rebake,
     dispose: () => {
       shapeTex.dispose();
       detailTex.dispose();
       weatherBaker.dispose();
+      blueNoiseRT.dispose();
     },
   };
 }

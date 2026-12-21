@@ -83,6 +83,7 @@ export class VolumetricCloudSystem {
         uShapeTex: { value: this.textures.shapeTex },
         uDetailTex: { value: this.textures.detailTex },
         uWeatherTex: { value: this.textures.weatherTex },
+        uBlueNoiseTex: { value: this.textures.blueNoiseTex },
         uInvProjection: { value: new THREE.Matrix4() },
         uCameraWorld: { value: new THREE.Matrix4() },
         uFullRes: { value: new THREE.Vector2(128, 128) },
@@ -310,6 +311,10 @@ export class VolumetricCloudSystem {
 
   public getWeatherTexture(): THREE.Texture {
     return this.textures.weatherTex;
+  }
+
+  public getBlueNoiseTexture(): THREE.Texture {
+    return this.textures.blueNoiseTex;
   }
 
   public getWeatherSeedUniforms(): {

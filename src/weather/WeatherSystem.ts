@@ -11,7 +11,7 @@ export type AltitudePresetId = 'ground' | 'below' | 'inside' | 'above';
 
 export const SKY_PLANET_RADIUS_KM = 6371.0;
 export const SKY_CLOUD_BASE_KM = 1.6;
-export const SKY_CLOUD_MAX_TOP_KM = 4.8;
+export const SKY_CLOUD_MAX_TOP_KM = 9.0;
 
 export interface WeatherRegimeProfile {
   id: WeatherRegime;
@@ -374,9 +374,12 @@ export function evaluateWeatherAtmosphere(
     lerp(1.0, 1.04, effectiveOvercast) *
     lerp(1.0, 1.04, effectiveStorminess);
 
-  // Layer vertical thickness adapts smoothly to cloud character (flat stratus vs tall cumulus/storm)
-  const layerThicknessKm =
-    lerp(2.0, 3.25, cType) * lerp(0.92, 1.12, effectiveStorminess) * lerp(0.94, 1.08, cov);
+  // Layer vertical thickness adapts smoothly to regime: shallow stratus (~2.6-3.2 km),
+  // towering fair/broken cumulus (~3.6-4.0 km, peaks cleanly below 5.45 km Above view),
+  // and deep convective Storm/Cb towers (~6.2-7.2 km thick -> up to ~8.5 km cloud tops).
+  const baseThickness = lerp(2.55, 3.80, cType) * lerp(0.95, 1.06, cov);
+  const stormTowerBoost = smoothstep(0.28, 0.92, effectiveStorminess) * (1.75 + 1.45 * cType);
+  const layerThicknessKm = baseThickness + stormTowerBoost;
 
   return {
     sunElevationDeg,

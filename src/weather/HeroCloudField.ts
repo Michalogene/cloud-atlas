@@ -200,21 +200,21 @@ function smoothstep(e0: number, e1: number, x: number): number {
 }
 
 /**
- * Hero cumulus hand-off into the thickening Skyscape deck: fully present below 55% coverage, gone by 78%,
- * so 80-100% coverage is ONE continuous procedural overcast / sea of clouds with zero floating sub-clouds.
+ * Hero cumulus hand-off into the thickening Skyscape deck: fully present below 48% coverage, smoothly
+ * eroded away by 68%, so dense Broken/Overcast skies are ONE cohesive deck with zero pasted-on stickers.
  */
 function cumulusCoverageFade(cov: number): number {
-  return 1.0 - smoothstep(0.55, 0.78, cov);
+  return 1.0 - smoothstep(0.48, 0.68, cov);
 }
 
-/** Storm anvils & feeder towers stay rooted in the storm deck until it is virtually solid */
+/** Storm anvils & feeder towers stay rooted in the storm deck until it closes near solid overcast */
 function stormCoreCoverageFade(cov: number): number {
-  return 1.0 - smoothstep(0.94, 1.0, cov);
+  return 1.0 - smoothstep(0.84, 0.96, cov);
 }
 
-/** Hero towers stay visible from above the deck (dramatic relief) and only hand off at true cruise altitude */
+/** Synchronized altitude hand-off (4.2..5.3 km) so Above sea-of-clouds (5.45 km) has zero floating ghosts */
 function heroAltitudeFade(camAltKm: number): number {
-  return 1.0 - smoothstep(6.0, 8.0, camAltKm);
+  return 1.0 - smoothstep(4.2, 5.3, camAltKm);
 }
 
 /** Small organic LCL base scatter (km); never hangs below the deck by more than this */
@@ -224,6 +224,10 @@ export interface HeroRenderOptions {
   atmosphere: DynamicAtmosphereState;
   sunDir: THREE.Vector3;
   windOffset: THREE.Vector2;
+  weatherTex: THREE.Texture;
+  seedWeatherOffset: THREE.Vector2;
+  seedWeatherScale: number;
+  seedRot: THREE.Vector2;
   density: number;
   detail: number;
   simTime: number;
@@ -278,7 +282,13 @@ export class HeroCloudField {
   private readonly yAxis = new THREE.Vector3(0, 1, 0);
   private readonly visibleList: HeroInstance[] = [];
 
-  constructor(detailTex: THREE.Data3DTexture, hdrEncodeScale: number, compact = false) {
+  constructor(
+    detailTex: THREE.Data3DTexture,
+    blueNoiseTex: THREE.Texture,
+    weatherTex: THREE.Texture,
+    hdrEncodeScale: number,
+    compact = false
+  ) {
     this.compact = compact;
     this.scene = new THREE.Scene();
     this.boxGeom = new THREE.BoxGeometry(1, 1, 1);
@@ -307,6 +317,8 @@ export class HeroCloudField {
       uniforms: {
         uVolume: { value: placeholder },
         uDetailVolume: { value: detailTex },
+        uBlueNoiseTex: { value: blueNoiseTex },
+        uWeatherTex: { value: weatherTex },
         uInvModel: { value: new THREE.Matrix4() },
         uBoxHalf: { value: new THREE.Vector3(1, 1, 1) },
         uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
@@ -334,6 +346,16 @@ export class HeroCloudField {
         uLightningIntensity: { value: 0.0 },
         uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
         uStormAnvil: { value: 0.0 },
+        uStorminess: { value: 0.0 },
+        uSkyscapeHero: { value: 1.0 },
+        uWindOffset: { value: new THREE.Vector2(0, 0) },
+        uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
+        uSeedWeatherScale: { value: 1.0 },
+        uSeedRot: { value: new THREE.Vector2(1, 0) },
+        uCoverage: { value: 0.46 },
+        uBreaks: { value: 0.24 },
+        uLayerBase: { value: SKY_CLOUD_BASE_KM },
+        uLayerThickness: { value: 3.6 },
       },
     });
 
@@ -360,6 +382,7 @@ export class HeroCloudField {
       uniforms: {
         uVolume: { value: placeholder },
         uDetailVolume: { value: detailTex },
+        uBlueNoiseTex: { value: blueNoiseTex },
         uInvModel: { value: new THREE.Matrix4() },
         uBoxHalf: { value: new THREE.Vector3(1, 1, 1) },
         uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
@@ -767,6 +790,16 @@ export class HeroCloudField {
     u.uAmbientTop.value.set(atm.ambientTop[0], atm.ambientTop[1], atm.ambientTop[2]);
     u.uAmbientBottom.value.set(atm.ambientBottom[0], atm.ambientBottom[1], atm.ambientBottom[2]);
     u.uOvercast.value = atm.overcast;
+    u.uStorminess.value = atm.storminess;
+    u.uWeatherTex.value = opts.weatherTex;
+    u.uWindOffset.value.copy(opts.windOffset);
+    u.uSeedWeatherOffset.value.copy(opts.seedWeatherOffset);
+    u.uSeedWeatherScale.value = opts.seedWeatherScale;
+    u.uSeedRot.value.copy(opts.seedRot);
+    u.uCoverage.value = atm.coverage;
+    u.uBreaks.value = atm.breaks;
+    u.uLayerBase.value = atm.layerBaseKm;
+    u.uLayerThickness.value = atm.layerThicknessKm;
     u.uTime.value = opts.simTime;
     u.uFrameIndex.value = opts.frameIndex;
     u.uLightSteps.value = opts.lightSteps;
@@ -817,11 +850,12 @@ export class HeroCloudField {
       u.uOpacityScale.value = opacityScale;
       u.uStormAnvil.value = inst.specKind === 'anvil' ? atm.storminess : 0.0;
 
-      // For Storm Cumulonimbus Anvils, render subtle rain curtains (virga) hanging directly beneath the dark base
-      if (inst.specKind === 'anvil' && atm.storminess > 0.35) {
-        // Rain curtain hangs from the anvil's real (LCL-seated) base, tucked 60 m up into it
+      // For Storm Cumulonimbus Anvils, sort Virga vs Anvil by camera altitude so rain curtains
+      // composite IN FRONT of the anvil base when viewed from below, and BEHIND it when viewed from above!
+      const drawVirga = inst.specKind === 'anvil' && atm.storminess > 0.35;
+      const anvilBaseY = inst.worldPos.y - inst.boxHalf.y + vol.baseFrac * inst.boxHalf.y * 2.0;
+      const renderVirgaPass = () => {
         const virgaHalfY = Math.min(0.85, inst.boxHalf.y * 0.36);
-        const anvilBaseY = inst.worldPos.y - inst.boxHalf.y + vol.baseFrac * inst.boxHalf.y * 2.0;
         const virgaY = anvilBaseY + 0.06 - virgaHalfY;
         const vu = this.virgaMaterial.uniforms;
         this.tmpRigidMat.compose(
@@ -854,9 +888,15 @@ export class HeroCloudField {
         // Restore rigid matrix for the anvil cloud mesh
         this.tmpRigidMat.compose(inst.worldPos, this.tmpQuat, this.tmpScaleOne);
         u.uInvModel.value.copy(this.tmpRigidMat).invert();
-      }
+      };
 
-      renderer.render(this.scene, camera);
+      if (drawVirga && camY >= anvilBaseY) {
+        renderVirgaPass();
+        renderer.render(this.scene, camera);
+      } else {
+        renderer.render(this.scene, camera);
+        if (drawVirga) renderVirgaPass();
+      }
     }
 
     return this.visibleList.length;

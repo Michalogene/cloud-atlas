@@ -203,8 +203,10 @@ in vec2 vUv;
 out vec4 fragColor;
 
 uniform sampler2D uCloudTex;
+uniform sampler2D uCloudDepthTex;
 uniform sampler2D uGodRaysTex;
 uniform float uHdrDecodeScale;
+uniform float uDepthRange;
 uniform mat4 uInvProjection;
 uniform mat4 uCameraWorld;
 
@@ -396,33 +398,29 @@ float sampleRidgeProfile(vec2 hDir, float freq, vec2 seedShift) {
   return clamp(ridge * 0.62 + n2 * 0.38, 0.0, 1.0);
 }
 
-// Local weather-map cloud cover (0..1) at a cloud-deck XZ position (km), matched to skyscapeCloudShader.ts
+// Local weather-map cloud cover (0..1) at a cloud-deck XZ position (km), matched 1:1 to skyscapeCloudShader.ts
 float sampleWeatherCloudCover(vec2 cloudXZ) {
-  // Exact same seed transform & wind advection as skyscapeCloudShader.ts
   mat2 sRot = mat2(uSeedRot.x, -uSeedRot.y, uSeedRot.y, uSeedRot.x);
   vec2 wp = sRot * (cloudXZ + uWindOffset + uSeedWeatherOffset) * uSeedWeatherScale;
 
-  const float W_SCALE_A = 1.0 / 37.0;
-  const float W_SCALE_B = 1.0 / 89.0;
+  const float W_SCALE_A = 1.0 / 85.0;
+  const float W_SCALE_B = 1.0 / 210.0;
   const mat2 W_ROT_A = mat2(0.9238795, -0.3826834, 0.3826834, 0.9238795);
   const mat2 W_ROT_B = mat2(0.80, -0.60, 0.60, 0.80);
 
   vec4 wB = textureLod(uWeatherTex, (W_ROT_B * (wp + vec2(17.3, -9.4))) * W_SCALE_B, 0.0);
-  vec2 domainWarp = (wB.ba - 0.5) * 5.2;
+  vec2 domainWarp = (wB.ba - 0.5) * 16.5;
   vec4 wA = textureLod(uWeatherTex, (W_ROT_A * (wp + domainWarp)) * W_SCALE_A, 0.0);
 
-  // Mesoscale cloud-puff modulation on the same advected sun-projected coordinates (visible across 30m..3km valley!)
-  vec4 wCell = textureLod(uWeatherTex, (W_ROT_A * (wp * 3.4 + domainWarp * 0.8)) * W_SCALE_A, 0.0);
-
-  float covField = clamp(wA.r * 0.56 + wB.r * 0.22 + wCell.r * 0.22, 0.0, 1.0);
+  float covField = clamp(wA.r * 0.56 + wB.r * 0.44, 0.0, 1.0);
   float holeField = clamp(min(wA.g, mix(1.0, wB.g * 1.15, 0.52)), 0.0, 1.0);
 
   float c = clamp(uCoverage, 0.0, 1.0);
-  float covShaped = pow(c, 0.86);
-  float covLow = mix(0.94, 0.08, covShaped);
+  float covShaped = pow(c, 0.88);
+  float covLow = mix(0.96, 0.06, covShaped);
   float covHigh = min(1.0, covLow + mix(0.18, 0.34, c));
   float baseCov = smoothstep(covLow, covHigh, covField);
-  float deckMerge = smoothstep(0.58, 0.92, c) * (0.40 + 0.60 * smoothstep(0.08, 0.68, covField));
+  float deckMerge = smoothstep(0.56, 0.90, c) * (0.42 + 0.58 * smoothstep(0.06, 0.68, covField));
   float overcastLock = smoothstep(0.90, 0.98, c);
   float deckCov = mix(max(baseCov, deckMerge), 1.0, overcastLock);
 
@@ -430,7 +428,7 @@ float sampleWeatherCloudCover(vec2 cloudXZ) {
   float holeActivity = smoothstep(0.22, 0.60, c) * holeSeal;
   float holeRadius = uBreaks * mix(0.12, 0.62, holeActivity) * holeSeal;
   float holeMask = holeRadius > 0.005
-    ? smoothstep(holeRadius - 0.05, holeRadius + 0.12, holeField + (wCell.r - 0.5) * 0.12)
+    ? smoothstep(holeRadius - 0.04, holeRadius + 0.10, holeField)
     : 1.0;
 
   return clamp(deckCov * holeMask, 0.0, 1.0);
@@ -641,25 +639,28 @@ vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
   return rayTint * (shaft * phase * strength);
 }
 
-// Near-plane mist veil when the camera is genuinely immersed in cloud (Inside viewpoint).
-// Gated by a LOCAL density check (weather-map cover at the camera column, 3 cheap 2D taps) so gaps,
-// holes & clear air are never fogged; its strength follows the per-pixel near-field extinction
-// (1 - T, already depth-merged with Hero volumes), so it thickens smoothly into full immersion with
-// no fixed cap that would let distant silhouettes leak, and clear lines of sight stay crisp.
-vec4 computeInsideCloudVeilHDR(vec3 rd, float transmittance) {
+// Near-plane mist veil when the camera is genuinely touching/immersed in cloud (Inside viewpoint).
+// Driven strictly by actual per-pixel near-field cloud depth (tDepth < 0.78 km from uCloudDepthTex)
+// AND local weather cover so clear canyon walls (> 0.8 km) & sky openings stay 100% crisp and legible!
+vec4 computeInsideCloudVeilHDR(vec3 rd, float transmittance, vec2 sampleUv) {
   float camAlt = cameraPosition.y;
   float topAlt = uLayerBase + uLayerThickness;
   float layerBand =
-    smoothstep(uLayerBase - 0.12, uLayerBase + 0.30, camAlt) *
-    (1.0 - smoothstep(topAlt - 0.65, topAlt + 0.15, camAlt));
+    smoothstep(uLayerBase - 0.12, uLayerBase + 0.28, camAlt) *
+    (1.0 - smoothstep(topAlt - 0.55, topAlt + 0.15, camAlt));
   if (layerBand <= 0.002) return vec4(0.0);
 
+  vec4 depthInfo = texture(uCloudDepthTex, sampleUv);
+  float tDepth = depthInfo.g > 1e-4 ? clamp(depthInfo.r / depthInfo.g, 0.0, 1.0) * max(uDepthRange, 1.0) : 999.0;
+  float nearProximity = 1.0 - smoothstep(0.08, 0.78, tDepth);
+  if (nearProximity <= 0.002) return vec4(0.0);
+
   float localCover = sampleWeatherCloudCover(cameraPosition.xz);
-  float immersion = layerBand * smoothstep(0.30, 0.85, localCover) * smoothstep(0.08, 0.40, uCoverage);
+  float immersion = layerBand * smoothstep(0.32, 0.86, localCover) * smoothstep(0.12, 0.45, uCoverage);
   if (immersion <= 0.002) return vec4(0.0);
 
   float surroundCloud = clamp(1.0 - transmittance, 0.0, 1.0);
-  float veilAlpha = clamp(immersion * smoothstep(0.05, 0.92, surroundCloud) * 0.72, 0.0, 0.72);
+  float veilAlpha = clamp(immersion * nearProximity * smoothstep(0.10, 0.85, surroundCloud) * 0.36, 0.0, 0.36);
 
   float sunY = uSunDir.y;
   float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.24, sunY), 0.0, 1.0);
@@ -718,7 +719,7 @@ void main() {
       }
     }
     if (needInsideVeil) {
-      vec4 veil = computeInsideCloudVeilHDR(rd, transmittance);
+      vec4 veil = computeInsideCloudVeilHDR(rd, transmittance, sampleUv);
       if (veil.a > 0.001) {
         finalHDR = mix(finalHDR, veil.rgb, veil.a);
       }
@@ -784,6 +785,8 @@ layout(location = 1) out vec4 outDepth;
 
 uniform sampler3D uVolume;
 uniform sampler3D uDetailVolume;
+uniform sampler2D uBlueNoiseTex;
+uniform sampler2D uWeatherTex;
 uniform mat4 uInvModel;       // Rigid inverse (translation + Y-rotation only, preserving exact world meters!)
 uniform vec3 uBoxHalf;        // Oriented half-extents in world meters
 uniform vec3 uDetailOffset;   // Per-instance Worley seed offset so instanced Skyscape clouds look unique
@@ -813,8 +816,69 @@ uniform float uDepthRange;
 uniform float uLightningIntensity;
 uniform vec3 uLightningDir;
 uniform float uStormAnvil;
+uniform float uStorminess;
+uniform float uSkyscapeHero;
+uniform vec2 uWindOffset;
+uniform vec2 uSeedWeatherOffset;
+uniform float uSeedWeatherScale;
+uniform vec2 uSeedRot;
+uniform float uCoverage;
+uniform float uBreaks;
+uniform float uLayerBase;
+uniform float uLayerThickness;
 
 ${SHARED_MATH_GLSL}
+
+float sampleHeroBlueNoise(vec2 fragCoord, int frameIdx) {
+  float f = float(frameIdx & 63);
+  vec2 shift = vec2(mod(f * 23.0, 64.0), mod(f * 37.0, 64.0));
+  float bn = texture(uBlueNoiseTex, (fragCoord + shift + 0.5) * (1.0 / 64.0)).r;
+  return fract(bn + f * 0.61803398875);
+}
+
+// Samples Skyscape macro weather cover (0..1) at world XZ so Hero clouds inherit surrounding deck shadows!
+float sampleHeroDeckCover(vec2 worldXZ) {
+  mat2 sRot = mat2(uSeedRot.x, -uSeedRot.y, uSeedRot.y, uSeedRot.x);
+  vec2 wp = sRot * (worldXZ + uWindOffset + uSeedWeatherOffset) * uSeedWeatherScale;
+
+  const float W_SCALE_A = 1.0 / 85.0;
+  const float W_SCALE_B = 1.0 / 210.0;
+  const mat2 W_ROT_A = mat2(0.9238795, -0.3826834, 0.3826834, 0.9238795);
+  const mat2 W_ROT_B = mat2(0.80, -0.60, 0.60, 0.80);
+
+  vec4 wB = textureLod(uWeatherTex, (W_ROT_B * (wp + vec2(17.3, -9.4))) * W_SCALE_B, 0.0);
+  vec2 domainWarp = (wB.ba - 0.5) * 16.5;
+  vec4 wA = textureLod(uWeatherTex, (W_ROT_A * (wp + domainWarp)) * W_SCALE_A, 0.0);
+
+  float covField = clamp(wA.r * 0.56 + wB.r * 0.44, 0.0, 1.0);
+  float holeField = clamp(min(wA.g, mix(1.0, wB.g * 1.15, 0.52)), 0.0, 1.0);
+
+  float c = clamp(uCoverage, 0.0, 1.0);
+  float covShaped = pow(c, 0.88);
+  float covLow = mix(0.96, 0.06, covShaped);
+  float covHigh = min(1.0, covLow + mix(0.18, 0.34, c));
+  float baseCov = smoothstep(covLow, covHigh, covField);
+  float deckMerge = smoothstep(0.56, 0.90, c) * (0.42 + 0.58 * smoothstep(0.06, 0.68, covField));
+  float overcastLock = smoothstep(0.90, 0.98, c);
+  float deckCov = mix(max(baseCov, deckMerge), 1.0, overcastLock);
+
+  float holeSeal = 1.0 - smoothstep(0.89, 0.96, c);
+  float holeActivity = smoothstep(0.22, 0.60, c) * holeSeal;
+  float holeRadius = uBreaks * mix(0.12, 0.62, holeActivity) * holeSeal;
+  float holeMask = holeRadius > 0.005
+    ? smoothstep(holeRadius - 0.04, holeRadius + 0.10, holeField)
+    : 1.0;
+
+  return clamp(deckCov * holeMask, 0.0, 1.0);
+}
+
+// Volumetric threshold erosion for Hero hand-off fades (replaces holographic extinction fading!)
+float applyOpacityErosion(float rawBase) {
+  if (uOpacityScale >= 0.998) return rawBase;
+  float cut = (1.0 - uOpacityScale) * 0.70;
+  float eroded = remap(rawBase, cut, 1.0, 0.0, 1.0);
+  return eroded * smoothstep(0.0, 0.24, uOpacityScale);
+}
 
 vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
   vec3 safeRd = vec3(
@@ -833,7 +897,7 @@ vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
 }
 
 float sampleBaseOnly(vec3 uvw) {
-  return texture(uVolume, uvw).r;
+  return applyOpacityErosion(texture(uVolume, uvw).r);
 }
 
 // Dual-Regime Physical Cloud Density in oriented cloud-local meter space with close-up micro-detail LOD
@@ -861,7 +925,7 @@ float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, 
     return 0.0;
   }
 
-  float base = texture(uVolume, uvw).r;
+  float base = applyOpacityErosion(texture(uVolume, uvw).r);
   if (base <= 0.003) return 0.0;
 
   if (detailStrength > 0.015) {
@@ -902,14 +966,20 @@ float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, 
     float edgeHi = mix(mix(0.42, 0.26, smoothstep(0.16, 0.75, uvw.y)), 0.56, shearMix);
     float firmCore = smoothstep(0.01, edgeHi, core) * mix(0.76, 1.0, core);
 
-    // Regime B: Soft semi-transparent wispy water-vapor fringe
+    // Regime B: Soft water-vapor fringe — preserved in Single mode, strictly bound to core > 0 in Skyscape Hero mode
+    // so Hero clouds never show ghostly translucent caps or haloes!
     float vaporTex = mix(hiBillow, microBillow, closeLod * 0.55);
     float vaporNoise = mix(0.28, 0.94, vaporTex * 0.65 + medBillow * 0.35);
-    float vaporEnvelope = smoothstep(0.003, 0.40, base) * (1.0 - smoothstep(0.35, 0.85, firmCore));
-    float vaporStrength = mix(0.34, 0.52, shearMix) * (1.0 - 0.25 * smoothstep(0.55, 0.92, uvw.y));
-    float vaporFringe = base * vaporEnvelope * vaporNoise * vaporStrength;
+    float vaporSrc = mix(base, core, uSkyscapeHero);
+    float vaporEnvelope =
+      smoothstep(0.004, mix(0.40, 0.16, uSkyscapeHero), vaporSrc) *
+      (1.0 - smoothstep(mix(0.35, 0.20, uSkyscapeHero), mix(0.85, 0.68, uSkyscapeHero), firmCore));
+    float vaporStrength =
+      mix(mix(0.34, 0.52, shearMix), mix(0.14, 0.24, shearMix), uSkyscapeHero) *
+      (1.0 - 0.28 * smoothstep(0.55, 0.92, uvw.y));
+    float vaporFringe = vaporSrc * vaporEnvelope * vaporNoise * vaporStrength;
 
-    return clamp(firmCore + vaporFringe * (1.0 - firmCore * 0.85), 0.0, 1.0);
+    return clamp(firmCore + vaporFringe * (1.0 - firmCore * 0.88), 0.0, 1.0);
   }
 
   return smoothstep(0.004, 0.52, base) * mix(0.65, 1.0, base);
@@ -947,9 +1017,21 @@ void main() {
   float marchDist = tEnd - tStart;
   float fineStep = marchDist / float(uPrimarySteps);
 
-  // Uncorrelated 2D hash + 1D Golden-Ratio temporal sequence (mod 16)
-  float temporalPhase = fract(float(uFrameIndex) * 0.61803398875);
-  float rayJitter = fract(hash21(gl_FragCoord.xy) + temporalPhase);
+  // Spatiotemporal Blue Noise jitter (matches Skyscape STBN -> zero slicing / moire)
+  float rayJitter = sampleHeroBlueNoise(gl_FragCoord.xy, uFrameIndex);
+
+  // Per-ray Skyscape macro deck shadow & storm environment check (3 cheap 2D weather taps per pixel!)
+  float heroDeckCover = 0.0;
+  float heroDeckSunOcc = 0.0;
+  if (uSkyscapeHero > 0.5) {
+    float tMid = (tStart + tEnd) * 0.5;
+    vec3 worldMid = cameraPosition + rdWorld * tMid;
+    vec3 sunStep = normalize(vec3(uSunDir.x, max(uSunDir.y, 0.08), uSunDir.z));
+    heroDeckCover = sampleHeroDeckCover(worldMid.xz);
+    float sunDeck1 = sampleHeroDeckCover(worldMid.xz + sunStep.xz * 7.5);
+    float sunDeck2 = sampleHeroDeckCover(worldMid.xz + sunStep.xz * 20.0);
+    heroDeckSunOcc = (sunDeck1 * 0.55 + sunDeck2 * 0.45) * smoothstep(0.38, 0.88, uCoverage);
+  }
 
   vec3 invBoxSize = 1.0 / (2.0 * uBoxHalf);
   float maxDim = max(uBoxHalf.x, max(uBoxHalf.y, uBoxHalf.z));
@@ -1049,7 +1131,10 @@ void main() {
         lightOpticalDepth += sampleBaseOnly(luvw) * segLen;
       }
 
-      float tau = lightOpticalDepth * lightSigma;
+      float h = clamp(uvw.y, 0.0, 1.0);
+      // Macro Skyscape deck shadow prevents Hero clouds from glowing like bright unshadowed stickers in Broken/Storm skies!
+      float heroMacroShadow = uSkyscapeHero * heroDeckSunOcc * (1.0 - smoothstep(0.45, 0.96, h)) * mix(1.45, 2.85, uStorminess);
+      float tau = lightOpticalDepth * lightSigma + heroMacroShadow;
 
       float ridgeRelief = clamp((density - microD) * 2.5, -0.52, 0.58);
       float microMod = 1.0 + ridgeRelief * 0.65 * exp(-tau * 0.65);
@@ -1060,14 +1145,13 @@ void main() {
       vec3 ms3 = 0.092 * exp(-tau * 0.068 * spectralExt) * p3;
 
       float thinEdgeMask = exp(-tau * 1.55) * smoothstep(0.002, 0.18, density) * (1.0 - 0.55 * smoothstep(0.35, 0.90, density));
-      vec3 silverRim = vec3(1.0, 0.97, 0.91) * silverLobe * thinEdgeMask * 0.34;
+      vec3 silverRim = vec3(1.0, 0.97, 0.91) * silverLobe * thinEdgeMask * 0.34 * (1.0 - uOvercast * 0.82);
 
       float powder = 1.0 - 0.46 * exp(-tau * 2.4);
       float powderMod = mix(1.0, powder, powderWeight);
 
       vec3 directLight = sunRadiance * 0.52 * (ms0 * powderMod * microMod + ms1 + ms2 + ms3 + silverRim);
 
-      float h = clamp(uvw.y, 0.0, 1.0);
       float upOcc =
         sampleBaseOnly(clamp(uvw + vec3(0.0, 0.10, 0.0), 0.0, 1.0)) * 0.55 +
         sampleBaseOnly(clamp(uvw + vec3(0.0, 0.28, 0.0), 0.0, 1.0)) * 0.45;
@@ -1076,20 +1160,28 @@ void main() {
       float skyVis = exp(-upOcc * uDensity * 1.95);
       float groundVis = exp(-downOcc * uDensity * 1.15);
 
+      // Match Skyscape bellyDarken & storm gloom when Hero sits inside a dense Broken/Storm deck
+      float deckEnv = max(heroDeckCover, uOvercast) * uSkyscapeHero;
+      float heroBelly = exp(-deckEnv * mix(0.65, 1.85, uStorminess) * pow(1.0 - h, 1.25));
+      float heroUnderFloor = mix(1.0, mix(0.52, 0.24, uStorminess), uSkyscapeHero * smoothstep(0.45, 0.85, uCoverage));
+      float heroUnderShadow = mix(heroUnderFloor + (1.0 - heroUnderFloor) * heroBelly, 1.0, smoothstep(0.08, 0.56, h));
+      directLight *= heroUnderShadow;
+
       vec3 skyDiffuseTint = mix(uAmbientTop * vec3(0.84, 0.96, 1.18), uAmbientTop, uOvercast);
-      vec3 topAmb = skyDiffuseTint * (0.20 + 0.80 * h) * (0.24 + 0.76 * skyVis);
+      vec3 topAmb = skyDiffuseTint * (0.20 + 0.80 * h) * (0.24 + 0.76 * skyVis) * mix(1.0, 0.45 + 0.55 * heroBelly, uSkyscapeHero);
 
       vec3 warmBounce = mix(
         uAmbientBottom,
         uAmbientBottom * vec3(1.26, 1.08, 0.86),
         0.38 * sunDaylight * (1.0 - uOvercast)
       );
-      vec3 botAmb = warmBounce * (0.32 + 0.68 * (1.0 - h)) * (0.35 + 0.65 * groundVis);
+      vec3 botAmb = warmBounce * (0.32 + 0.68 * (1.0 - h)) * (0.35 + 0.65 * groundVis) * mix(1.0, 0.42 + 0.58 * heroBelly, uSkyscapeHero);
 
       float creviceAo = mix(0.38, 1.0, exp(-(density * 0.65 + microD * 0.55)));
       vec3 ambientLight = (topAmb + botAmb) * creviceAo * (0.58 + 0.38 * uOvercast) * (0.20 + 0.80 * sunDaylight);
 
-      float stepExtinction = density * sigmaT * fineStep * uOpacityScale;
+      // Volumetric erosion already handled in density & tau -> primary extinction stays physically solid!
+      float stepExtinction = density * sigmaT * fineStep;
       float stepTrans = exp(-stepExtinction);
       float alphaStep = transmittance * (1.0 - stepTrans);
 
@@ -1135,6 +1227,8 @@ void main() {
     float horizBias = pow(1.0 - max(rdWorld.y, 0.0), 2.5);
     vec3 aerialCol = mix(zenCol * 0.85 + horCol * 0.28, horCol, horizBias);
     aerialCol += effSunColor * pow(max(cosTheta, 0.0), 4.0) * (0.20 + 0.36 * sunsetF) * (1.0 - uOvercast * 0.8) * sunDaylight;
+    // Match Skyscape storm aerial gloom so distant storm Heroes never pop out as pale blue-white patches (S7!)
+    aerialCol *= 1.0 - uStorminess * uSkyscapeHero * 0.38;
     float aerialMix = (1.0 - exp(-tWeighted * uAerialScale)) * 0.92;
     scatteredLight = mix(scatteredLight, aerialCol * opacity, aerialMix);
   }
@@ -1156,6 +1250,7 @@ layout(location = 1) out vec4 outDepth;
 
 uniform sampler3D uVolume;
 uniform sampler3D uDetailVolume;
+uniform sampler2D uBlueNoiseTex;
 uniform mat4 uInvModel;
 uniform vec3 uBoxHalf;
 uniform vec3 uDetailOffset;
@@ -1206,7 +1301,9 @@ void main() {
 
   const int STEPS = 10;
   float stepLen = (tEnd - tStart) / float(STEPS);
-  float jitter = fract(hash21(gl_FragCoord.xy) + fract(float(uFrameIndex) * 0.61803398875));
+  float fIdx = float(uFrameIndex & 63);
+  vec2 bnShift = vec2(mod(fIdx * 23.0, 64.0), mod(fIdx * 37.0, 64.0));
+  float jitter = fract(texture(uBlueNoiseTex, (gl_FragCoord.xy + bnShift + 0.5) * (1.0 / 64.0)).r + fIdx * 0.61803398875);
   vec3 invBoxSize = 1.0 / (2.0 * uBoxHalf);
 
   float sunDaylight = smoothstep(-0.08, 0.06, uSunDir.y);

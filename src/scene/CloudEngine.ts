@@ -51,17 +51,21 @@ const QUALITY_CONFIG: Record<
     skyMaxEdge: number;
   }
 > = {
-  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 40, skyLight: 3, skyScale: 0.55, skyMaxEdge: 768 },
-  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 54, skyLight: 4, skyScale: 0.72, skyMaxEdge: 1024 },
-  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 72, skyLight: 4, skyScale: 0.85, skyMaxEdge: 1360 },
+  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyScale: 0.56, skyMaxEdge: 768 },
+  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 72, skyLight: 4, skyScale: 0.75, skyMaxEdge: 1120 },
+  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 96, skyLight: 4, skyScale: 0.88, skyMaxEdge: 1440 },
 };
 
-// Bayer 2x2 interleaved sub-pixel scan order (1/4 rays per frame -> full 100% native resolution!)
-const BAYER_2X2: ReadonlyArray<readonly [number, number]> = [
-  [0, 0],
-  [1, 1],
-  [1, 0],
-  [0, 1],
+// Zero-mean 8-tap Halton(2, 3) sub-pixel TAA jitter offsets in [-0.5, +0.5] texels
+const HALTON_SUBPIXEL: ReadonlyArray<readonly [number, number]> = [
+  [0.0, -0.166667],
+  [-0.25, 0.166667],
+  [0.25, -0.388889],
+  [-0.375, -0.055556],
+  [0.125, 0.277778],
+  [-0.125, -0.277778],
+  [0.375, 0.055556],
+  [-0.4375, 0.388889],
 ];
 
 const DEG2RAD = Math.PI / 180;
@@ -430,6 +434,8 @@ export class CloudEngine {
 
     this.heroCloudField = new HeroCloudField(
       this.skyscapeSystem.getDetailTexture(),
+      this.skyscapeSystem.getBlueNoiseTexture(),
+      this.skyscapeSystem.getWeatherTexture(),
       this.hdrEncodeScale,
       this.isCompactMobile
     );
@@ -555,8 +561,10 @@ export class CloudEngine {
       depthWrite: false,
       uniforms: {
         uCloudTex: { value: this.historyRTs[1].texture },
+        uCloudDepthTex: { value: this.skyCloudRT.textures[1] },
         uGodRaysTex: { value: this.godRaysRT.texture },
         uHdrDecodeScale: { value: hdrDecodeScale },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
         uInvProjection: { value: new THREE.Matrix4() },
         uCameraWorld: { value: new THREE.Matrix4() },
         uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5) },
@@ -660,6 +668,8 @@ export class CloudEngine {
       uniforms: {
         uVolume: { value: volTex },
         uDetailVolume: { value: detailTex },
+        uBlueNoiseTex: { value: this.skyscapeSystem.getBlueNoiseTexture() },
+        uWeatherTex: { value: this.skyscapeSystem.getWeatherTexture() },
         uInvModel: { value: new THREE.Matrix4() },
         uBoxHalf: { value: new THREE.Vector3(1.125, 0.725, 0.825) },
         uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
@@ -687,6 +697,16 @@ export class CloudEngine {
         uLightningIntensity: { value: 0.0 },
         uLightningDir: { value: new THREE.Vector3(0, 0.2, -1) },
         uStormAnvil: { value: 0.0 },
+        uStorminess: { value: 0.0 },
+        uSkyscapeHero: { value: 0.0 },
+        uWindOffset: { value: new THREE.Vector2(0, 0) },
+        uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
+        uSeedWeatherScale: { value: 1.0 },
+        uSeedRot: { value: new THREE.Vector2(1, 0) },
+        uCoverage: { value: 0.0 },
+        uBreaks: { value: 0.0 },
+        uLayerBase: { value: 1.6 },
+        uLayerThickness: { value: 3.0 },
       },
     });
   }
@@ -998,8 +1018,10 @@ export class CloudEngine {
       blendDstAlpha: THREE.OneFactor,
       uniforms: {
         uCloudTex: { value: faceCloudRT.textures[0] },
+        uCloudDepthTex: { value: faceCloudRT.textures[1] },
         uGodRaysTex: { value: this.godRaysRT.texture },
         uHdrDecodeScale: { value: faceDecodeScale },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
         uInvProjection: { value: new THREE.Matrix4() },
         uCameraWorld: { value: new THREE.Matrix4() },
         uSunDir: { value: (srcU.uSunDir.value as THREE.Vector3).clone() },
@@ -1045,7 +1067,8 @@ export class CloudEngine {
       blending: THREE.NoBlending,
       uniforms: {
         uCubeTex: { value: cubeRT.texture },
-        uInvEncodeScale: { value: faceDecodeScale },
+        // For Uint8 fallback, keep encoded [0..1] in equirectRT so CPU readback decodes ONCE (no double-scale clip!)
+        uInvEncodeScale: { value: supportsFloat ? faceDecodeScale : 1.0 },
       },
     });
     const equirectScene = new THREE.Scene();
@@ -1113,10 +1136,15 @@ export class CloudEngine {
 
           // Pass 1B + 1C: Real A100 Navier-Stokes Hero fluid clouds into their own face MRT,
           // depth-merged with the procedural skyscape (identical occlusion to the live view)
-          const [faceColorTex] = this.renderHeroAndMerge(cubeCam, faceCloudRT, faceHeroRT, faceMergeRT, {
+          const wsHdr = this.skyscapeSystem.getWeatherSeedUniforms();
+          const [faceColorTex, faceDepthTex] = this.renderHeroAndMerge(cubeCam, faceCloudRT, faceHeroRT, faceMergeRT, {
             atmosphere: this.currentSkyAtm,
             sunDir: this.tmpSunDir,
             windOffset: this.skyscapeSystem.getWindOffset(),
+            weatherTex: this.skyscapeSystem.getWeatherTexture(),
+            seedWeatherOffset: wsHdr.offset,
+            seedWeatherScale: wsHdr.scale,
+            seedRot: wsHdr.rot,
             density: this.params.density,
             detail: this.params.detail,
             simTime: this.simTime,
@@ -1128,6 +1156,7 @@ export class CloudEngine {
             dt: 0,
           });
           hdrFaceMat.uniforms.uCloudTex.value = faceColorTex;
+          hdrFaceMat.uniforms.uCloudDepthTex.value = faceDepthTex;
 
           // Pass 2: Linear HDR sky + cloud composite accumulated into cubeRT face f
           this.renderer.setRenderTarget(cubeRT, f);
@@ -1513,8 +1542,8 @@ export class CloudEngine {
       }
     }
 
-    // 2. Zero-alloc per-frame Skyscape advance (wind advection + Bayer 2x2 sub-pixel offset)
-    const [subX, subY] = BAYER_2X2[this.skyFrameCounter & 3];
+    // 2. Zero-alloc per-frame Skyscape advance (wind advection + 8-tap Halton sub-pixel TAA offset)
+    const [subX, subY] = HALTON_SUBPIXEL[this.skyFrameCounter & 7];
     this.skySubPixelOffset.set(subX, subY);
 
     this.skyscapeSystem.stepFrame({
@@ -1822,6 +1851,7 @@ export class CloudEngine {
       // Pass 1B + 1C (Hybrid Hero Field): Real A100 Navier-Stokes fluid volumes rendered into their own
       // MRT, then depth-sorted against the Skyscape MRT (true occlusion, zero X-ray bleed)
       const lightning = this.skyscapeSystem.getLightningState();
+      const ws = this.skyscapeSystem.getWeatherSeedUniforms();
       const [curCloudTex, curDepthTex] = this.renderHeroAndMerge(
         this.camera,
         this.skyCloudRT,
@@ -1831,10 +1861,14 @@ export class CloudEngine {
           atmosphere: this.currentSkyAtm,
           sunDir: this.tmpSunDir,
           windOffset: this.skyscapeSystem.getWindOffset(),
+          weatherTex: this.skyscapeSystem.getWeatherTexture(),
+          seedWeatherOffset: ws.offset,
+          seedWeatherScale: ws.scale,
+          seedRot: ws.rot,
           density: this.params.density,
           detail: this.params.detail,
           simTime: this.simTime,
-          frameIndex: this.frameIndex,
+          frameIndex: this.skyFrameCounter,
           maxPrimarySteps: Math.min(quality.primary, 64),
           lightSteps: Math.min(quality.light, 5),
           lightningIntensity: lightning.intensity,
@@ -1843,7 +1877,7 @@ export class CloudEngine {
         }
       );
 
-      // Pass 2 (Skyscape): Full-resolution 2x2 temporal reconstruction + wind-compensated 3x3 AABB clamping
+      // Pass 2 (Skyscape): Full-resolution temporal reconstruction + wind-compensated 3x3 AABB clamping
       const sru = this.skyResolveMaterial.uniforms;
       sru.uCurrentCloud.value = curCloudTex;
       sru.uCurrentDepth.value = curDepthTex;
@@ -1865,6 +1899,8 @@ export class CloudEngine {
       // Pass 3: Full-resolution physical atmosphere + HDR volumetric composite
       const su = this.compositeMaterial.uniforms;
       su.uCloudTex.value = this.skyHistoryRTs[writeIdx].texture;
+      su.uCloudDepthTex.value = curDepthTex;
+      su.uDepthRange.value = SKYSCAPE_DEPTH_RANGE_KM;
       su.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
       su.uCameraWorld.value.copy(this.camera.matrixWorld);
 
@@ -1900,6 +1936,8 @@ export class CloudEngine {
 
       const su = this.compositeMaterial.uniforms;
       su.uCloudTex.value = this.historyRTs[writeIdx].texture;
+      su.uCloudDepthTex.value = this.cloudRT.textures[1];
+      su.uDepthRange.value = SINGLE_DEPTH_RANGE;
       su.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
       su.uCameraWorld.value.copy(this.camera.matrixWorld);
 
