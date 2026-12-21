@@ -426,10 +426,12 @@ float sampleWeatherCloudCover(vec2 cloudXZ) {
   float covHigh = min(1.0, covLow + mix(0.18, 0.34, c));
   float baseCov = smoothstep(covLow, covHigh, covField);
   float deckMerge = smoothstep(0.56, 0.90, c) * (0.42 + 0.58 * smoothstep(0.06, 0.68, covField));
-  float overcastLock = smoothstep(0.90, 0.98, c);
+  float stormFloor = smoothstep(0.35, 0.85, uStorminess);
+  float overcastLock = max(smoothstep(0.90, 0.98, c), stormFloor * 0.82);
   float deckCov = mix(max(baseCov, deckMerge), 1.0, overcastLock);
+  deckCov = max(deckCov, stormFloor * (0.84 + 0.16 * smoothstep(0.05, 0.68, covField)));
 
-  float holeSeal = 1.0 - smoothstep(0.89, 0.96, c);
+  float holeSeal = (1.0 - smoothstep(0.89, 0.96, c)) * (1.0 - stormFloor * 0.82);
   float holeActivity = smoothstep(0.22, 0.60, c) * holeSeal;
   float holeRadius = uBreaks * mix(0.12, 0.62, holeActivity) * holeSeal;
   float holeMask = holeRadius > 0.005
@@ -960,10 +962,12 @@ float sampleHeroDeckCover(vec2 worldXZ) {
   float covHigh = min(1.0, covLow + mix(0.18, 0.34, c));
   float baseCov = smoothstep(covLow, covHigh, covField);
   float deckMerge = smoothstep(0.56, 0.90, c) * (0.42 + 0.58 * smoothstep(0.06, 0.68, covField));
-  float overcastLock = smoothstep(0.90, 0.98, c);
+  float stormFloor = smoothstep(0.35, 0.85, uStorminess);
+  float overcastLock = max(smoothstep(0.90, 0.98, c), stormFloor * 0.82);
   float deckCov = mix(max(baseCov, deckMerge), 1.0, overcastLock);
+  deckCov = max(deckCov, stormFloor * (0.84 + 0.16 * smoothstep(0.05, 0.68, covField)));
 
-  float holeSeal = 1.0 - smoothstep(0.89, 0.96, c);
+  float holeSeal = (1.0 - smoothstep(0.89, 0.96, c)) * (1.0 - stormFloor * 0.82);
   float holeActivity = smoothstep(0.22, 0.60, c) * holeSeal;
   float holeRadius = uBreaks * mix(0.12, 0.62, holeActivity) * holeSeal;
   float holeMask = holeRadius > 0.005

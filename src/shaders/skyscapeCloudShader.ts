@@ -140,6 +140,11 @@ vec4 combineWeather(vec4 wA, vec4 wB) {
   float overcastLock = smoothstep(0.90, 0.98, c);
   deckCov = mix(deckCov, 1.0, overcastLock);
 
+  // Under Storm in fluid mode, guarantee a cohesive brooding storm ceiling across all seeds
+  // while retaining rich optical-depth relief (0.84..1.0) and zero unintended bright sky gaps
+  float stormFloor = smoothstep(0.35, 0.85, uStorminess) * uFluidMode;
+  deckCov = max(deckCov, stormFloor * (0.84 + 0.16 * smoothstep(0.05, 0.68, covField)));
+
   return vec4(deckCov, holeField, heightField, localType);
 }
 
@@ -459,10 +464,15 @@ float sampleCloudDensityFromWeather(
     outDetFbm = detFbm;
 
     // Flat LCL base for fair cumulus; Overcast & Storm decks actively carve crisp turbulent underside relief!
+    // In fluid mode at close range (< 9 km, e.g. Inside), keep wall sculpting active inside grey hollows.
+    float closeFluidW = smoothstep(9.0, 1.8, tDist) * uFluidMode;
     float deckUnderBand = deckness * (1.0 - smoothstep(0.16, 0.56, hRel));
     float flatBaseProtect = mix(smoothstep(0.03, 0.18, hRel), 1.0, deckness * 0.92);
     float detCarve = mix(1.0 - detFbm * 0.72, 1.0 - detFbm, flatBaseProtect);
-    float shellMask = max(smoothstep(0.96, 0.04, baseMass), max(overcastLock * 0.68, deckUnderBand * 0.84));
+    float shellMask = max(
+      max(smoothstep(0.96, 0.04, baseMass), closeFluidW * 0.60),
+      max(overcastLock * 0.68, deckUnderBand * 0.84)
+    );
     float topBillow = smoothstep(0.45, 0.90, hRel);
     float erodeAmt = detCarve * mix(0.56, 0.74, deckUnderBand) * mix(1.0, 0.96, uFluidMode) * uDetail * detailLod * shellMask * (1.0 + 0.36 * topBillow);
     float carved = remap(baseMass, erodeAmt, 1.0, 0.0, 1.0);
@@ -484,6 +494,26 @@ float sampleCloudDensityFromWeather(
       float hiRelief = (microFbm - 0.48) * hiAmp * uDetail * shellMask * medW * massGate;
       carved = clamp(carved + hiRelief, 0.0, 1.0);
       outDetFbm = mix(detFbm, detFbm * 0.50 + microFbm * 0.50, medW * massGate);
+
+      // Octave 3 (strictly near-camera < 7 km in fluid mode, e.g. Inside canyon walls):
+      // adds crisp tactile Navier-Stokes grain in close grey hollows without touching distant silhouettes or motion stability!
+      float nearGrainW =
+        smoothstep(7.0, 1.2, tDist) *
+        smoothstep(0.06, 0.28, transmittance) *
+        uFluidMode *
+        smoothstep(0.02, 0.10, uDetail);
+      if (nearGrainW > 0.005) {
+        vec3 grainCoord = hiCoord * 2.15 + vec3(-0.31, 0.43, 0.19);
+        vec4 gr = textureLod(uDetailTex, grainCoord, 0.0);
+        float grFine = smoothstep(4.5, 0.8, tDist);
+        float fineGrain = (gr.r * 0.54 + gr.g * 0.30 + gr.b * (0.16 * grFine)) / (0.84 + 0.16 * grFine);
+        float wallGate = smoothstep(0.025, 0.16, carved);
+        carved = clamp(carved + (fineGrain - 0.49) * 0.44 * uDetail * nearGrainW * wallGate, 0.0, 1.0);
+        // Preserve full close-up micro-contrast (avoid variance collapse from averaging 3 uncorrelated octaves!)
+        float boostedGrain = clamp((fineGrain - 0.5) * 1.45 + 0.5, 0.0, 1.0);
+        outDetFbm = mix(outDetFbm, mix(outDetFbm, boostedGrain, 0.42), nearGrainW * wallGate);
+        microFbm = mix(microFbm, boostedGrain, nearGrainW * wallGate * 0.72);
+      }
     }
     outMicroFbm = microFbm;
 
@@ -655,8 +685,9 @@ void main() {
     if (seg1End <= seg1Start + 0.05) seg1Start = -1.0;
   }
 
-  float overcastLock = smoothstep(0.90, 0.98, uCoverage);
-  float holeSeal = 1.0 - smoothstep(0.89, 0.96, uCoverage);
+  float stormFluid = smoothstep(0.35, 0.85, uStorminess) * uFluidMode;
+  float overcastLock = max(smoothstep(0.90, 0.98, uCoverage), stormFluid * 0.82);
+  float holeSeal = (1.0 - smoothstep(0.89, 0.96, uCoverage)) * (1.0 - stormFluid * 0.82);
   float holeActivity = smoothstep(0.22, 0.60, uCoverage) * holeSeal;
   float holeRadius = uBreaks * mix(0.12, 0.62, holeActivity) * holeSeal;
 
@@ -995,11 +1026,13 @@ void main() {
       float bellyDarken = exp(-thickBelly * ovBellySmooth * (1.48 + uStorminess * 1.15) * pow(1.0 - hLocal, 1.28));
       float holeRimLift = mix(1.0, 1.14, holeRimProximity);
 
-      float worleyAo = mix(0.36, 1.28, detFbm);
+      float closeHollowW = smoothstep(7.5, 1.5, t) * uFluidMode;
+      float worleyAo = mix(mix(0.36, 0.20, closeHollowW), mix(1.28, 1.44, closeHollowW), detFbm);
       float creviceAo = mix(0.24, 1.0, clamp(exp(-(density * 0.85 + nearSunD * 0.62)) * worleyAo, 0.0, 1.0));
-      // Extra crisp turbulent micro-detail contrast on Overcast & Storm undersides (kills airbrush softness!)
-      float floretContrast = mix(0.28, 0.44, max(uOvercast * 0.85, uStorminess));
-      float diffuseFloretMod = mix(1.0 - floretContrast, 1.0 + floretContrast, clamp(detFbm * 0.40 + microFbm * 0.60, 0.0, 1.0));
+      // Extra crisp turbulent micro-detail contrast on Overcast & Storm undersides + close Inside grey hollows!
+      float floretContrast = max(mix(0.28, 0.44, max(uOvercast * 0.85, uStorminess)), closeHollowW * 0.54);
+      float floretSignal = clamp((detFbm * 0.34 + microFbm * 0.66 - 0.5) * mix(1.0, 1.42, closeHollowW) + 0.5, 0.0, 1.0);
+      float diffuseFloretMod = mix(1.0 - floretContrast, 1.0 + floretContrast, floretSignal);
 
       // Nuanced cool sky-blue ambient on shadow cavities + cool/warm weather-adaptive undersides!
       vec3 skyTint = mix(uAmbientTop * vec3(0.72, 0.92, 1.26), uAmbientTop * vec3(0.96, 1.02, 1.12), uOvercast);
