@@ -147,13 +147,15 @@ float perlinFbm2D(vec2 p, float basePeriod) {
   return sum / norm;
 }
 
-// Tileable 2D Voronoi F1 distance (0 at cell center, ~0.7+ at edges) + random cell weight
+// Tileable 2D Voronoi F1 distance (0 at cell center, ~0.7+ at edges) + C-infinity smooth cell weight
+// (smooth softmax weighting eliminates hard Voronoi-edge knife cuts in coverage/holes/height fields!)
 vec2 voronoi2D(vec2 p, float period) {
   vec2 gp = p * period;
   vec2 id = floor(gp);
   vec2 fd = fract(gp);
   float minD2 = 8.0;
-  float bestW = 0.5;
+  float wNum = 0.0;
+  float wDen = 0.0;
 
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
@@ -164,11 +166,14 @@ vec2 voronoi2D(vec2 p, float period) {
       float d2 = dot(d, d);
       if (d2 < minD2) {
         minD2 = d2;
-        bestW = hash21(cell + vec2(19.3, 47.1));
       }
+      float cw = hash21(cell + vec2(19.3, 47.1));
+      float k = exp(-10.0 * d2);
+      wNum += cw * k;
+      wDen += k;
     }
   }
-  return vec2(sqrt(minD2), bestW);
+  return vec2(sqrt(minD2), wNum / max(wDen, 1e-6));
 }
 `;
 

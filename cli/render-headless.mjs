@@ -287,11 +287,21 @@ export async function withHeadlessSkySession(opts, fn) {
         return { path: outPath, bytes: buf.length };
       },
       async captureHDR(outPath, { width: hw = 2048, height: hh = 1024, samples = 4 } = {}) {
-        const res = await cdp.evalJs(`window.__skyFactory.renderHDRBase64(${hw}, ${hh}, ${samples})`);
-        const buf = Buffer.from(res.base64, 'base64');
+        const meta = await cdp.evalJs(`(() => {
+          const r = window.__skyFactory.renderHDRBase64(${hw}, ${hh}, ${samples});
+          window.__skyHdrTransfer = r.base64;
+          return { bytes: r.bytes, peakLuminance: r.peakLuminance, len: r.base64.length };
+        })()`);
+        let b64 = '';
+        const chunk = 512 * 1024;
+        for (let off = 0; off < meta.len; off += chunk) {
+          b64 += await cdp.evalJs(`window.__skyHdrTransfer.slice(${off}, ${off + chunk})`);
+        }
+        await cdp.evalJs('delete window.__skyHdrTransfer');
+        const buf = Buffer.from(b64, 'base64');
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
         fs.writeFileSync(outPath, buf);
-        return { path: outPath, bytes: buf.length, peakLuminance: res.peakLuminance };
+        return { path: outPath, bytes: buf.length, peakLuminance: meta.peakLuminance };
       },
     };
 

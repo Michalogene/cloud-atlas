@@ -305,11 +305,14 @@ vec3 evalPhysicalSkyDomeHDR(
   // Crisp physically-sized solar disc (~0.38 deg angular radius) + warm Mie aureole
   if (includeSunDisc && hitEarth.x < 0.0) {
     float discVis = (1.0 - overcast * 0.90) * (1.0 - storminess * 0.58) * smoothstep(-0.035, 0.015, sunDir.y);
-    if (discVis > 0.002 && cosTheta > 0.95) {
+    if (discVis > 0.002 && cosTheta > 0.65) {
       vec3 sunT = evalSunTransmittance(camAlt, sunDir.y, mieScale);
       float disc = smoothstep(0.99991, 0.999972, cosTheta);
       float discPeak = mix(28.0, 72.0, linearHdrExport);
-      float corona = pow(max(cosTheta, 0.0), 420.0) * 1.65 + pow(max(cosTheta, 0.0), 36.0) * 0.22;
+      float coronaGate = smoothstep(0.65, 0.80, cosTheta);
+      float corona =
+        pow(max(cosTheta, 0.0), 420.0) * 1.65 +
+        pow(max(cosTheta, 0.0), 36.0) * 0.22 * coronaGate;
       scatter += sunT * (disc * discPeak + corona) * discVis;
     }
   }

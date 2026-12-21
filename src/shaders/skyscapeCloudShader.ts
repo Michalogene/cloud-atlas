@@ -93,7 +93,7 @@ float sampleBlueNoise(vec2 fragCoord, int frameIdx, float extraOffset) {
   float f = float(frameIdx & 63);
   vec2 shift = vec2(mod(f * 23.0, 64.0), mod(f * 37.0, 64.0));
   vec2 bnUv = (fragCoord + shift + 0.5) * (1.0 / 64.0);
-  float bn = texture(uBlueNoiseTex, bnUv).r;
+  float bn = textureLod(uBlueNoiseTex, bnUv, 0.0).r;
   return fract(bn + f * 0.61803398875 + extraOffset);
 }
 
@@ -444,8 +444,14 @@ float sampleCloudDensityFromWeather(
     outDetCoord = detailCoord;
 
     // Octave 1 (96^3 Worley): primary billowing cauliflower lobes & stratocumulus underside pouches
+    // Distance-aware frequency band-limiting prevents sub-pixel Nyquist sparkling on distant cloud edges
     vec4 det = textureLod(uDetailTex, detailCoord, 0.0);
-    float detFbm = det.r * 0.50 + det.g * 0.32 + det.b * 0.18;
+    float fineOctW = smoothstep(32.0, 7.0, tDist);
+    float midOctW = smoothstep(54.0, 14.0, tDist);
+    float wR = 0.50;
+    float wG = 0.32 * mix(0.45, 1.0, midOctW);
+    float wB = 0.18 * mix(0.20, 1.0, fineOctW);
+    float detFbm = (det.r * wR + det.g * wG + det.b * wB) / (wR + wG + wB);
     outDetFbm = detFbm;
 
     // Flat LCL base for fair cumulus; Overcast & Storm decks actively carve crisp turbulent underside relief!
@@ -457,20 +463,23 @@ float sampleCloudDensityFromWeather(
     float erodeAmt = detCarve * mix(0.56, 0.74, deckUnderBand) * uDetail * detailLod * shellMask * (1.0 + 0.36 * topBillow);
     float carved = remap(baseMass, erodeAmt, 1.0, 0.0, 1.0);
 
-    // Octave 2 (continuous fade out to 45 km): crisp high-frequency turbulent micro-relief (kills S3/S7 airbrush blur!)
+    // Octave 2 (Nyquist-clean fade out to 24 km): crisp close/mid turbulent micro-relief without border speckles!
     float microFbm = detFbm;
     float medW =
-      smoothstep(45.0, 4.0, tDist) *
+      smoothstep(24.0, 3.0, tDist) *
       smoothstep(0.05, 0.24, transmittance) *
       smoothstep(0.02, 0.10, shellMask);
     if (medW > 0.005) {
-      vec3 hiCoord = detailCoord * 2.75 + vec3(0.17, -0.09, 0.23);
+      vec3 hiCoord = detailCoord * 2.55 + vec3(0.17, -0.09, 0.23);
       vec4 hi = textureLod(uDetailTex, hiCoord, 0.0);
-      microFbm = hi.r * 0.44 + hi.g * 0.34 + hi.b * 0.22;
-      float hiAmp = mix(0.48, 0.74, max(deckUnderBand, uStorminess * 0.85));
-      float hiRelief = (microFbm - 0.46) * hiAmp * uDetail * shellMask * medW;
+      float hiOct2 = smoothstep(14.0, 2.5, tDist);
+      microFbm = (hi.r * 0.52 + hi.g * 0.32 + hi.b * (0.16 * hiOct2)) / (0.84 + 0.16 * hiOct2);
+      float hiAmp = mix(0.42, 0.68, max(deckUnderBand, uStorminess * 0.85));
+      // Gate micro-relief strictly inside existing sculpted cloud mass so zero isolated dots spawn in empty fringe air
+      float massGate = smoothstep(0.025, 0.18, carved);
+      float hiRelief = (microFbm - 0.48) * hiAmp * uDetail * shellMask * medW * massGate;
       carved = clamp(carved + hiRelief, 0.0, 1.0);
-      outDetFbm = mix(detFbm, detFbm * 0.45 + microFbm * 0.55, medW);
+      outDetFbm = mix(detFbm, detFbm * 0.50 + microFbm * 0.50, medW * massGate);
     }
     outMicroFbm = microFbm;
 
@@ -534,7 +543,7 @@ vec3 computeAerialSkyHDR(vec3 rd, float camAlt, bool includeSunAndGround) {
   if (includeSunAndGround) {
     float cosSun = dot(rd, uSunDir);
     float sunVis = (1.0 - uOvercast * 0.90) * smoothstep(-0.035, 0.015, uSunDir.y);
-    if (sunVis > 0.002 && cosSun > 0.96) {
+    if (sunVis > 0.002 && cosSun > 0.90) {
       vec3 sunT = evalSunTransmittance(camAlt, uSunDir.y, uTurbidity);
       inS += sunT * (smoothstep(0.99991, 0.999972, cosSun) * 68.0 + pow(max(cosSun, 0.0), 320.0) * 1.4) * sunVis;
     }
@@ -552,9 +561,8 @@ void main() {
     float cosT = cos(theta);
     rd = normalize(vec3(sin(phi) * cosT, sin(theta), -cos(phi) * cosT));
   } else {
-    // Sub-pixel TAA Halton jitter wired into ray direction for crisp sub-pixel edge reconstruction
-    vec2 ndcJittered = vNdc + (uSubPixelOffset * 2.0) / max(uFullRes, vec2(1.0));
-    vec4 viewPos = uInvProjection * vec4(ndcJittered, 1.0, 1.0);
+    // Exact pixel-center ray direction (matched 1:1 with HeroCloudField, Depth & TAA reprojection — zero sub-pixel edge strobe!)
+    vec4 viewPos = uInvProjection * vec4(vNdc, 1.0, 1.0);
     vec3 viewDir = normalize(viewPos.xyz / viewPos.w);
     rd = normalize((uCameraWorld * vec4(viewDir, 0.0)).xyz);
   }
@@ -704,6 +712,7 @@ void main() {
 
   bool inCloud = false;
   int emptyStreak = 0;
+  float cloudHitT = -1.0;
 
   // 4-step geometric local 3D sun march (5.4 km reach) + 3-tap long-range macro shadow march (10..50 km)
   float lightStepLens[4] = float[4](0.14, 0.46, 1.40, 3.40);
@@ -718,6 +727,9 @@ void main() {
     float segStart = (seg == 0) ? seg0Start : seg1Start;
     float tLim = (seg == 0) ? seg0End : seg1End;
     if (segStart < 0.0 || transmittance < 0.018) break;
+    inCloud = false;
+    emptyStreak = 0;
+    cloudHitT = -1.0;
 
     float segLen = tLim - segStart;
     float baseSteps = (seg == 0)
@@ -732,9 +744,9 @@ void main() {
 
     float t = segStart + d0 * rayJitter;
     float lastEmptyStep = d0;
-    int iterBudget = (seg == 0) ? min(124, int(baseSteps) + 28) : 20;
+    int iterBudget = (seg == 0) ? min(132, int(baseSteps) + 36) : 20;
 
-    for (int i = 0; i < 124; i++) {
+    for (int i = 0; i < 132; i++) {
       if (i >= iterBudget || transmittance < 0.018 || t >= tLim) break;
 
       float tFrac = clamp((t - segStart) / max(segLen, 1.0), 0.0, 1.0);
@@ -756,28 +768,33 @@ void main() {
 
       if (!inCloud) {
         if (weatherEmpty) {
-          float skipStep = clamp(baseStep * mix(1.55, 2.25, smoothstep(14.0, 72.0, t)), 0.11, 3.2);
+          float skipMax = mix(1.75, 2.25, aboveFactor);
+          float skipStep = clamp(baseStep * mix(1.30, 1.75, smoothstep(14.0, 72.0, t)), 0.10, skipMax);
           t += skipStep;
           lastEmptyStep = skipStep;
           continue;
         }
         float coarseD = evaluateCoarseFromWeather(p, hNorm, wm, cachedWB, overcastLock, holeActivity, holeRadius);
-        if (coarseD > 0.004) {
+        if (coarseD > 0.003) {
           inCloud = true;
           emptyStreak = 0;
-          t = max(segStart + d0 * rayJitter, t - lastEmptyStep * 0.90);
+          cloudHitT = t;
+          t = max(segStart + d0 * rayJitter, t - lastEmptyStep * 0.85);
           lastEmptyStep = d0;
           continue;
         }
-        float probeStep = clamp(baseStep * 1.25, 0.08, 2.0);
+        float probeMax = mix(0.95, 1.35, aboveFactor);
+        float probeStep = clamp(baseStep * mix(0.92, 1.05, aboveFactor), 0.075, probeMax);
         t += probeStep;
         lastEmptyStep = probeStep;
         continue;
       }
 
       if (weatherEmpty) {
-        emptyStreak++;
-        if (emptyStreak >= 2) inCloud = false;
+        if (t >= cloudHitT) {
+          emptyStreak++;
+          if (emptyStreak >= 3) inCloud = false;
+        }
         float exitStep = min(baseStep, cloudMaxStep);
         t += exitStep;
         lastEmptyStep = exitStep;
@@ -822,8 +839,10 @@ void main() {
       );
 
       if (density <= 0.003) {
-        emptyStreak++;
-        if (emptyStreak >= 3) inCloud = false;
+        if (t >= cloudHitT) {
+          emptyStreak++;
+          if (emptyStreak >= 3) inCloud = false;
+        }
         t += effStep;
         continue;
       }
@@ -900,10 +919,14 @@ void main() {
         lightOD += macroOD * macroShadowW * mix(0.95, 1.45, uStorminess);
       }
 
-      // Smoothly weighted micro-sun self-shadowing (zero binary cutoff!)
+      // Smoothly weighted micro-sun self-shadowing (distance band-limited -> zero distant edge shimmer!)
       float lobeSunDiff = 0.0;
       float microShadowAdd = 0.0;
-      float microSunW = smoothstep(0.05, 0.24, effDetailLod) * smoothstep(0.08, 0.26, transmittance) * smoothstep(0.01, 0.06, uDetail);
+      float microSunW =
+        smoothstep(34.0, 6.0, t) *
+        smoothstep(0.05, 0.24, effDetailLod) *
+        smoothstep(0.08, 0.26, transmittance) *
+        smoothstep(0.01, 0.06, uDetail);
       if (microSunW > 0.005) {
         vec4 detSun = textureLod(uDetailTex, detCoord + detSunStep, 0.0);
         float detSunFbm = detSun.r * 0.52 + detSun.g * 0.31 + detSun.b * 0.17;
@@ -932,14 +955,16 @@ void main() {
         smoothstep(0.015, 0.22, density) *
         (1.0 - 0.65 * smoothstep(0.30, 0.80, density));
       vec3 rimTint = mix(vec3(1.0, 0.98, 0.94), vec3(1.0, 0.78, 0.46), sunElevFactor * 0.65);
-      // Damp harsh direct silver-lining peak in solid overcast (eliminates clipped glare on S3!)
+      // Damp harsh direct silver-lining peak in solid overcast & wash out distant sub-pixel horizon spikes
       float overcastSilverDamp = 1.0 - uOvercast * 0.86;
+      float silverDistFade = 1.0 - smoothstep(55.0, 125.0, t);
       vec3 silverRim =
         rimTint *
         silverLobe *
         thinEdgeMask *
         (0.55 + 0.32 * holeRimProximity) *
-        overcastSilverDamp;
+        overcastSilverDamp *
+        silverDistFade;
 
       // Stronger directional self-shadowing relief on cloud tops viewed from above (S5b sea of clouds!)
       float topSunRelief = mix(1.0, 1.0 + ridgeRelief * 0.38, aboveFactor);
@@ -1077,7 +1102,9 @@ void main() {
 
 /**
  * Continuous Wind-Compensated Temporal Reprojection Resolve Pass (Skyscape)
- * Zero 2x2 Bayer checkerboard — every pixel is freshly raymarched & smoothly resolved with 3x3 AABB clamping.
+ *  - 3x3 closest-depth dilation aligns cloud silhouette motion vectors (wind + camera) with foreground clouds
+ *  - 5-tap Catmull-Rom history reconstruction preserves crisp cloud edges in motion without bilinear softening
+ *  - Variance-guided AABB clamping + disocclusion awareness eliminates border flicker (day/dusk/night) with zero ghosting
  */
 export const SKYSCAPE_RESOLVE_FRAGMENT_SHADER = /* glsl */ `
 precision highp float;
@@ -1100,33 +1127,88 @@ uniform float uMotionFactor;
 uniform float uHistoryReset;
 uniform float uDepthRange;
 
+// Crisp 5-tap Catmull-Rom bicubic history lookup (eliminates bilinear smear during wind & camera pan)
+vec4 sampleHistoryCatmullRom(sampler2D tex, vec2 uv, vec2 res, vec2 invRes) {
+  vec2 pos = uv * res;
+  vec2 center = floor(pos - 0.5) + 0.5;
+  vec2 f = pos - center;
+  vec2 f2 = f * f;
+  vec2 f3 = f2 * f;
+
+  vec2 w0 = f2 - 0.5 * (f3 + f);
+  vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+  vec2 w3 = 0.5 * (f3 - f2);
+  vec2 w2 = 1.0 - w0 - w1 - w3;
+
+  vec2 w12 = w1 + w2;
+  vec2 tc0 = clamp((center - 1.0) * invRes, vec2(0.0), vec2(1.0));
+  vec2 tc12 = clamp((center + w2 / max(w12, vec2(1e-4))) * invRes, vec2(0.0), vec2(1.0));
+  vec2 tc3 = clamp((center + 2.0) * invRes, vec2(0.0), vec2(1.0));
+
+  float s0 = w12.x * w0.y;
+  float s1 = w0.x * w12.y;
+  float s2 = w12.x * w12.y;
+  float s3 = w3.x * w12.y;
+  float s4 = w12.x * w3.y;
+  float norm = max(s0 + s1 + s2 + s3 + s4, 1e-4);
+
+  vec4 c =
+    textureLod(tex, vec2(tc12.x, tc0.y),  0.0) * s0 +
+    textureLod(tex, vec2(tc0.x,  tc12.y), 0.0) * s1 +
+    textureLod(tex, vec2(tc12.x, tc12.y), 0.0) * s2 +
+    textureLod(tex, vec2(tc3.x,  tc12.y), 0.0) * s3 +
+    textureLod(tex, vec2(tc12.x, tc3.y),  0.0) * s4;
+  c /= norm;
+  return vec4(max(c.rgb, vec3(0.0)), clamp(c.a, 0.0, 1.0));
+}
+
 void main() {
-  vec4 cur = texture(uCurrentCloud, vUv);
+  vec4 cur = textureLod(uCurrentCloud, vUv, 0.0);
   if (uHistoryReset > 0.5) {
     fragColor = vec4(max(cur.rgb, vec3(0.0)), clamp(cur.a, 0.0, 1.0));
     return;
   }
 
-  vec2 texel = 1.0 / max(uQuarterRes, vec2(1.0));
+  vec2 res = max(uQuarterRes, vec2(1.0));
+  vec2 texel = 1.0 / res;
+  float depthRange = max(uDepthRange, 1.0);
+
   vec4 m1 = vec4(0.0);
   vec4 m2 = vec4(0.0);
   vec4 nMin = vec4(1e9);
   vec4 nMax = vec4(-1e9);
   float minAlpha = 1.0;
+  float maxAlpha = 0.0;
+
+  // Closest valid cloud depth in the 3x3 neighborhood (depth dilation for silhouette edge stability)
+  float bestDepth = 1e9;
+  float centerDepth = 0.0;
+  float centerOpacity = 0.0;
 
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
       vec2 uvN = clamp(vUv + vec2(float(dx), float(dy)) * texel, vec2(0.0), vec2(1.0));
-      vec4 s = texture(uCurrentCloud, uvN);
+      vec4 s = textureLod(uCurrentCloud, uvN, 0.0);
       m1 += s;
       m2 += s * s;
       nMin = min(nMin, s);
       nMax = max(nMax, s);
       minAlpha = min(minAlpha, s.a);
+      maxAlpha = max(maxAlpha, s.a);
+
+      vec4 dN = textureLod(uCurrentDepth, uvN, 0.0);
+      if (dN.g > 0.015) {
+        float dKm = (dN.r / dN.g) * depthRange;
+        if (dx == 0 && dy == 0) {
+          centerDepth = dKm;
+          centerOpacity = dN.g;
+        }
+        bestDepth = min(bestDepth, dKm);
+      }
     }
   }
 
-  if (minAlpha > 0.999) {
+  if (minAlpha > 0.9992) {
     fragColor = vec4(0.0, 0.0, 0.0, 1.0);
     return;
   }
@@ -1135,8 +1217,12 @@ void main() {
   m2 /= 9.0;
   vec4 sigma = sqrt(max(m2 - m1 * m1, vec4(0.0)));
 
-  vec4 depthInfo = texture(uCurrentDepth, vUv);
-  float tDepth = depthInfo.g > 1e-4 ? (depthInfo.r / depthInfo.g) * max(uDepthRange, 1.0) : 0.0;
+  // Use dilated foreground depth on thin cloud silhouettes so borders reproject with the cloud, not 240 km sky!
+  float tDepth = centerDepth;
+  if (bestDepth < 1e8) {
+    float silhouetteMask = 1.0 - smoothstep(0.08, 0.35, centerOpacity);
+    tDepth = (centerDepth > 0.001) ? mix(centerDepth, bestDepth, silhouetteMask) : bestDepth;
+  }
 
   vec2 prevUv = vUv;
   vec4 viewPos = uInvProjection * vec4(vNdc, 1.0, 1.0);
@@ -1160,28 +1246,49 @@ void main() {
     return;
   }
 
-  vec4 hist = texture(uHistoryCloud, prevUv);
+  vec4 hist = sampleHistoryCatmullRom(uHistoryCloud, prevUv, res, texel);
 
-  float gamma = mix(2.45, 0.95, uMotionFactor);
-  vec4 expand = sigma * mix(0.35, 0.0, uMotionFactor);
-  vec4 boxMin = min(nMin - expand, m1 - gamma * sigma);
-  vec4 boxMax = max(nMax + expand, m1 + gamma * sigma);
-  boxMin = mix(boxMin, max(nMin, m1 - gamma * sigma), smoothstep(0.06, 0.36, uMotionFactor));
-  boxMax = mix(boxMax, min(nMax, m1 + gamma * sigma), smoothstep(0.06, 0.36, uMotionFactor));
+  // Variance-guided AABB clamp: prevents ghosting on fast disocclusions while keeping silhouettes silky-stable!
+  float gamma = mix(2.25, 0.90, uMotionFactor);
+  vec4 varMin = m1 - gamma * sigma;
+  vec4 varMax = m1 + gamma * sigma;
+  vec4 tightMin = max(nMin, varMin);
+  vec4 tightMax = min(nMax, varMax);
+  // Slight relaxation when stationary/slow so residual horizon raymarch variance converges without single-frame pops
+  float relax = (1.0 - smoothstep(0.02, 0.28, uMotionFactor)) * 0.25;
+  vec4 boxMin = mix(tightMin, min(nMin, varMin), relax);
+  vec4 boxMax = mix(tightMax, max(nMax, varMax), relax);
+  boxMin = max(boxMin, vec4(0.0));
+  boxMax = vec4(max(boxMax.rgb, vec3(0.0)), min(boxMax.a, 1.0));
+
   vec4 clampedHist = clamp(hist, boxMin, boxMax);
 
-  float blend = mix(0.88, 0.28, uMotionFactor);
-  if (tDepth <= 0.001 && cur.a > 0.998 && clampedHist.a > 0.998) {
+  // Measure how strongly history had to be clamped: drops weight strictly under genuine motion/disocclusion
+  // (never lets single-frame raymarch noise collapse history blend when the camera is steady!)
+  vec4 clampDelta = abs(hist - clampedHist);
+  float alphaShift = clampDelta.a;
+  float rgbScale = max(max(m1.r, max(m1.g, m1.b)), 0.012);
+  float rgbShift = max(clampDelta.r, max(clampDelta.g, clampDelta.b)) / rgbScale;
+  float motionGate = smoothstep(0.015, 0.16, uMotionFactor);
+  float disocc = clamp(max(alphaShift * 2.5, rgbShift * 0.40), 0.0, 1.0) * mix(0.25, 1.0, motionGate);
+
+  // Cloud edge detector (high local alpha contrast -> keep steady high temporal weight when reprojection matches!)
+  float edgeSpan = maxAlpha - minAlpha;
+  float baseBlend = mix(0.92, 0.44, uMotionFactor);
+  float blend = clamp(baseBlend + edgeSpan * 0.03 * (1.0 - uMotionFactor), 0.0, 0.94);
+  blend *= mix(1.0, 0.48, disocc);
+
+  if (tDepth <= 0.001 && cur.a > 0.9985 && clampedHist.a > 0.9985) {
     blend = 0.0;
   }
 
-  vec4 res = mix(cur, clampedHist, blend);
-  res.a = clamp(res.a, 0.0, 1.0);
-  res.rgb = max(res.rgb, vec3(0.0));
-  if (res.a > 0.9985) {
-    res = vec4(0.0, 0.0, 0.0, 1.0);
+  vec4 resOut = mix(cur, clampedHist, blend);
+  resOut.a = clamp(resOut.a, 0.0, 1.0);
+  resOut.rgb = max(resOut.rgb, vec3(0.0));
+  if (resOut.a > 0.9992) {
+    resOut = vec4(0.0, 0.0, 0.0, 1.0);
   }
-  fragColor = res;
+  fragColor = resOut;
 }
 `;
 

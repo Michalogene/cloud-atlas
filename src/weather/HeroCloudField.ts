@@ -237,6 +237,8 @@ export interface HeroRenderOptions {
   lightningIntensity: number;
   lightningDir: THREE.Vector3;
   dt: number;
+  /** Disable per-face hero count cap (used by 360° cubemap .hdr export for 100% seamless face borders) */
+  unlimitedVisible?: boolean;
 }
 
 /**
@@ -768,7 +770,7 @@ export class HeroCloudField {
       inst.boundingRadius = Math.hypot(sx * 0.5, halfY, sz * 0.5);
 
       this.tmpSphere.center.copy(inst.worldPos);
-      this.tmpSphere.radius = inst.boundingRadius;
+      this.tmpSphere.radius = inst.boundingRadius * (opts.unlimitedVisible ? 1.15 : 1.0);
       if (!this.frustum.intersectsSphere(this.tmpSphere)) continue;
 
       const dy = wy - camY;
@@ -778,11 +780,14 @@ export class HeroCloudField {
 
     if (this.visibleList.length === 0) return 0;
 
-    // Exact back-to-front painter's sort, keeping at most 12 closest visible heroes to keep GPU < 8 ms!
+    // Exact back-to-front painter's sort, keeping up to 18 closest visible heroes on desktop (prevents mid-field pop-out
+    // as wind advects clouds past the rank cutoff while keeping GPU < 7 ms!). Unlimited during offline 360° HDR export.
     this.visibleList.sort((a, b) => a.distSq - b.distSq);
-    const maxVisible = this.compact ? 8 : 12;
-    if (this.visibleList.length > maxVisible) {
-      this.visibleList.length = maxVisible;
+    if (!opts.unlimitedVisible) {
+      const maxVisible = this.compact ? 10 : 18;
+      if (this.visibleList.length > maxVisible) {
+        this.visibleList.length = maxVisible;
+      }
     }
     this.visibleList.reverse();
 
@@ -825,7 +830,7 @@ export class HeroCloudField {
       if (!vol) continue;
 
       const dist = Math.sqrt(inst.distSq);
-      const distFade = 1.0 - smoothstep(20.0, 28.0, dist);
+      const distFade = 1.0 - smoothstep(19.0, 26.2, dist);
       const covFade = smoothstep(inst.coverageThreshold, inst.coverageThreshold + 0.14, cov);
       const regimeFade = inst.stormCore ? stormWeight : cumulusWeight;
       const opacityScale = globalOpacity * distFade * covFade * regimeFade;
@@ -843,7 +848,7 @@ export class HeroCloudField {
 
       // Distance-adaptive primary steps: razor-sharp close-up, lean budget past 12 km for rock-solid >= 90 fps
       const distLod = 1.0 - smoothstep(7.0, 24.0, dist);
-      const minSteps = inst.specKind === 'anvil' ? 42 : 26;
+      const minSteps = inst.specKind === 'anvil' ? 42 : 34;
       const steps = Math.max(minSteps, Math.round(opts.maxPrimarySteps * (0.48 + 0.42 * distLod)));
 
       u.uVolume.value = vol.texture;

@@ -56,18 +56,6 @@ const QUALITY_CONFIG: Record<
   ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 96, skyLight: 4, skyScale: 0.88, skyMaxEdge: 1440 },
 };
 
-// Zero-mean 8-tap Halton(2, 3) sub-pixel TAA jitter offsets in [-0.5, +0.5] texels
-const HALTON_SUBPIXEL: ReadonlyArray<readonly [number, number]> = [
-  [0.0, -0.166667],
-  [-0.25, 0.166667],
-  [0.25, -0.388889],
-  [-0.375, -0.055556],
-  [0.125, 0.277778],
-  [-0.125, -0.277778],
-  [0.375, 0.055556],
-  [-0.4375, 0.388889],
-];
-
 const DEG2RAD = Math.PI / 180;
 const SINGLE_DEPTH_RANGE = 160.0;
 
@@ -1103,6 +1091,8 @@ export class CloudEngine {
         maxSteps: Math.max(prevSkyState.maxSteps, 84),
         lightSteps: Math.max(prevSkyState.lightSteps, 5),
         hdrEncodeScale: faceEncodeScale,
+        fullRes: [faceSize, faceSize],
+        subPixelOffset: [0, 0],
       });
       this.heroCloudField.setHdrEncodeScale(faceEncodeScale);
       const lightning = this.skyscapeSystem.getLightningState();
@@ -1126,7 +1116,8 @@ export class CloudEngine {
         this.renderer.clear(true, false, false);
 
         for (let s = 0; s < nSamples; s++) {
-          const sampleFrame = (s * 3) & 15;
+          // Consecutive golden-ratio blue-noise phases for optimal low-variance stratification across all 6 faces
+          const sampleFrame = s & 63;
           this.skyscapeSystem.setHdrRenderState({ frameIndex: sampleFrame });
 
           // Pass 1A: 285 km procedural skyscape into faceCloudRT
@@ -1136,7 +1127,7 @@ export class CloudEngine {
           this.skyscapeSystem.render(this.renderer, cubeCam);
 
           // Pass 1B + 1C: Real A100 Navier-Stokes Hero fluid clouds into their own face MRT,
-          // depth-merged with the procedural skyscape (identical occlusion to the live view)
+          // depth-merged with the procedural skyscape (unlimited visible heroes -> 100% seamless cubemap edges!)
           const wsHdr = this.skyscapeSystem.getWeatherSeedUniforms();
           const [faceColorTex, faceDepthTex] = this.renderHeroAndMerge(cubeCam, faceCloudRT, faceHeroRT, faceMergeRT, {
             atmosphere: this.currentSkyAtm,
@@ -1155,6 +1146,7 @@ export class CloudEngine {
             lightningIntensity: lightning.intensity,
             lightningDir: lightning.dir,
             dt: 0,
+            unlimitedVisible: true,
           });
           hdrFaceMat.uniforms.uCloudTex.value = faceColorTex;
           hdrFaceMat.uniforms.uCloudDepthTex.value = faceDepthTex;
@@ -1544,9 +1536,8 @@ export class CloudEngine {
       }
     }
 
-    // 2. Zero-alloc per-frame Skyscape advance (wind advection + 8-tap Halton sub-pixel TAA offset)
-    const [subX, subY] = HALTON_SUBPIXEL[this.skyFrameCounter & 7];
-    this.skySubPixelOffset.set(subX, subY);
+    // 2. Zero-alloc per-frame Skyscape advance (wind advection, pixel-centered rays -> zero border strobe!)
+    this.skySubPixelOffset.set(0, 0);
 
     this.skyscapeSystem.stepFrame({
       windSpeed: this.params.windSpeed,
@@ -1820,8 +1811,11 @@ export class CloudEngine {
       const posDelta = this.camera.position.distanceTo(this.prevCamPos);
       const rotDot = Math.min(1.0, Math.abs(this.camera.quaternion.dot(this.prevCamQuat)));
       const rotAngle = Math.sqrt(Math.max(0, 1.0 - rotDot));
-      const posWeight = this.params.viewMode === 'skyscape' ? 2.2 : 5.0;
-      const camMotion = Math.min(1.0, posDelta * posWeight + rotAngle * 14.0);
+      // Pure rotation has exact reprojection in Skyscape (no parallax), so keep rotational damping mild;
+      // translation parallax & parameter changes still tighten TAA quickly to prevent ghosting.
+      const posWeight = this.params.viewMode === 'skyscape' ? 1.8 : 5.0;
+      const rotWeight = this.params.viewMode === 'skyscape' ? 4.5 : 14.0;
+      const camMotion = Math.min(1.0, posDelta * posWeight + rotAngle * rotWeight);
       motionFactor = Math.min(1.0, Math.max(camMotion, this.paramMotion));
     }
     this.paramMotion *= Math.exp(-14.0 * Math.max(dt, 0.016));

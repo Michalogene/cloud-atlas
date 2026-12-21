@@ -84,7 +84,7 @@ void main() {
 
     vec2 inBounds = step(vec2(0.001), sampleUv) * step(sampleUv, vec2(0.999));
     if (inBounds.x * inBounds.y > 0.5) {
-      float sampleT = texture(uCloudTex, sampleUv).a;
+      float sampleT = textureLod(uCloudTex, sampleUv, 0.0).a;
       float gap = smoothstep(0.08, 0.96, sampleT);
       // Cumulative cloud shadow attenuation along the radial line from sun to pixel
       beamTrans *= mix(0.78, 1.0, gap);
@@ -164,7 +164,7 @@ void main() {
 
   for (int dy = -1; dy <= 1; dy++) {
     for (int dx = -1; dx <= 1; dx++) {
-      vec4 s = texture(uCurrentCloud, clamp(vUv + vec2(float(dx), float(dy)) * texel, vec2(0.0), vec2(1.0)));
+      vec4 s = textureLod(uCurrentCloud, clamp(vUv + vec2(float(dx), float(dy)) * texel, vec2(0.0), vec2(1.0)), 0.0);
       m1 += s;
       m2 += s * s;
       nMin = min(nMin, s);
@@ -933,7 +933,7 @@ ${PHYSICAL_ATMOSPHERE_GLSL}
 float sampleHeroBlueNoise(vec2 fragCoord, int frameIdx) {
   float f = float(frameIdx & 63);
   vec2 shift = vec2(mod(f * 23.0, 64.0), mod(f * 37.0, 64.0));
-  float bn = texture(uBlueNoiseTex, (fragCoord + shift + 0.5) * (1.0 / 64.0)).r;
+  float bn = textureLod(uBlueNoiseTex, (fragCoord + shift + 0.5) * (1.0 / 64.0), 0.0).r;
   return fract(bn + f * 0.61803398875);
 }
 
@@ -998,22 +998,38 @@ vec2 intersectBox(vec3 ro, vec3 rd, vec3 bMin, vec3 bMax) {
 }
 
 float sampleBaseOnly(vec3 uvw) {
-  return applyOpacityErosion(texture(uVolume, uvw).r);
+  return applyOpacityErosion(textureLod(uVolume, uvw, 0.0).r);
 }
 
 // Dual-Regime Physical Cloud Density in oriented cloud-local meter space with close-up micro-detail LOD
 float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, float effectiveCamDist) {
-  float hNorm = clamp((localP.y + uBoxHalf.y) * invBoxSize.y, 0.0, 1.0);
+  vec3 rawUvw = (localP + uBoxHalf) * invBoxSize;
+  float hNorm = clamp(rawUvw.y, 0.0, 1.0);
   float warpGate = smoothstep(0.03, 0.25, detailStrength);
+
+  // Unwarped bounding-box feather for Skyscape Hero volumes: guarantees density & warp reach 0 BEFORE box faces
+  // (completely eliminates razor-sharp vertical/top bounding-box cuts in live view & 360° .hdr export!)
+  float rawBoxFeather = 1.0;
+  if (uSkyscapeHero > 0.5) {
+    vec3 rawEdge = min(rawUvw, 1.0 - rawUvw);
+    rawBoxFeather =
+      smoothstep(0.0, 0.115, min(rawEdge.x, rawEdge.z)) *
+      smoothstep(0.0, 0.075, 1.0 - rawUvw.y);
+    if (rawBoxFeather <= 0.002) return 0.0;
+  }
 
   // Normalize macro detail coordinates gently so scale-3..6 Skyscape clouds keep authentic macro billowing
   float scaleNorm = max(1.0, max(uBoxHalf.x, max(uBoxHalf.y, uBoxHalf.z)) * 0.62);
   vec3 dCoord = localP / scaleNorm + uDetailOffset;
+  float heroTimeScale = mix(1.0, 0.25, uSkyscapeHero);
   vec3 warpedP = localP;
   if (warpGate > 0.001) {
-    vec3 warpLo = texture(uDetailVolume, dCoord * (0.36 * uDetailFreq)).rgb - 0.5;
-    vec3 warpHi = texture(uDetailVolume, dCoord * (1.95 * uDetailFreq) + vec3(uTime * 0.008, 0.0, 0.0)).rgb - 0.5;
-    vec3 warp = (warpLo * 0.068 + warpHi * 0.022) * scaleNorm * vec3(1.0, 0.55 * smoothstep(0.12, 0.36, hNorm), 1.0) * warpGate;
+    vec3 warpLo = textureLod(uDetailVolume, dCoord * (0.36 * uDetailFreq), 0.0).rgb - 0.5;
+    float warpHiLod = uSkyscapeHero > 0.5 ? smoothstep(22.0, 4.5, effectiveCamDist) : 1.0;
+    vec3 warpHi = warpHiLod > 0.01
+      ? (textureLod(uDetailVolume, dCoord * (1.95 * uDetailFreq) + vec3(uTime * 0.008 * heroTimeScale, 0.0, 0.0), 0.0).rgb - 0.5) * warpHiLod
+      : vec3(0.0);
+    vec3 warp = (warpLo * 0.068 + warpHi * 0.022) * scaleNorm * vec3(1.0, 0.55 * smoothstep(0.12, 0.36, hNorm), 1.0) * warpGate * rawBoxFeather;
     warpedP += warp;
   }
 
@@ -1026,26 +1042,30 @@ float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, 
     return 0.0;
   }
 
-  float base = applyOpacityErosion(texture(uVolume, uvw).r);
-  // Smooth 3D bounding-box edge feather strictly for Skyscape Hero volumes (eliminates straight vertical clip seams!)
+  float base = applyOpacityErosion(textureLod(uVolume, uvw, 0.0).r);
   if (uSkyscapeHero > 0.5) {
     vec3 edgeDist = min(uvw, 1.0 - uvw);
-    float boxFeather = smoothstep(0.0, 0.065, min(edgeDist.x, edgeDist.z)) * smoothstep(0.0, 0.045, 1.0 - uvw.y);
-    base *= boxFeather;
+    float uvwFeather = smoothstep(0.0, 0.065, min(edgeDist.x, edgeDist.z)) * smoothstep(0.0, 0.045, 1.0 - uvw.y);
+    base *= rawBoxFeather * uvwFeather;
   }
   if (base <= 0.003) return 0.0;
 
   if (detailStrength > 0.015) {
     float shearMix = uWispyShear * smoothstep(0.24, 0.78, hNorm);
     vec3 aniso = mix(vec3(1.0), vec3(0.54, 1.88, 0.84), shearMix);
-    vec3 drift = vec3(uTime * 0.012, uTime * 0.006, -uTime * 0.005);
+    vec3 drift = vec3(uTime * 0.012, uTime * 0.006, -uTime * 0.005) * heroTimeScale;
     vec3 wCoord = (warpedP / scaleNorm + uDetailOffset) * aniso;
 
-    vec3 medW = texture(uDetailVolume, wCoord * (1.42 * uDetailFreq) + drift * 0.35).rgb;
+    vec3 medW = textureLod(uDetailVolume, wCoord * (1.42 * uDetailFreq) + drift * 0.35, 0.0).rgb;
     float medBillow = dot(medW, vec3(0.55, 0.30, 0.15));
 
-    vec3 hiW = texture(uDetailVolume, wCoord * (4.35 * uDetailFreq) + drift).rgb;
-    float hiBillow = dot(hiW, vec3(0.50, 0.32, 0.18));
+    // Distance band-limited high-frequency erosion in Skyscape Hero mode (eliminates border pixel sparkling!)
+    float hiLod = uSkyscapeHero > 0.5 ? smoothstep(22.0, 4.5, effectiveCamDist) : 1.0;
+    float hiBillow = medBillow;
+    if (hiLod > 0.01) {
+      vec3 hiW = textureLod(uDetailVolume, wCoord * (4.35 * uDetailFreq) + drift, 0.0).rgb;
+      hiBillow = mix(medBillow, dot(hiW, vec3(0.50, 0.32, 0.18)), hiLod);
+    }
 
     // Close-up 3rd ultra-fine octave: full detail in Single mode; skipped past 4.5 km in Skyscape Hero (saves ~2ms GPU!)
     float closeLod = uSkyscapeHero > 0.5
@@ -1054,7 +1074,7 @@ float sampleSculptedDensity(vec3 localP, vec3 invBoxSize, float detailStrength, 
     float microBillow = hiBillow;
     if (closeLod > 0.01) {
       vec3 microCoord = (warpedP / max(1.0, scaleNorm * 0.45) + uDetailOffset) * aniso;
-      vec3 microW = texture(uDetailVolume, microCoord * (9.2 * uDetailFreq) + drift * 1.4).rgb;
+      vec3 microW = textureLod(uDetailVolume, microCoord * (9.2 * uDetailFreq) + drift * 1.4, 0.0).rgb;
       microBillow = dot(microW, vec3(0.45, 0.35, 0.20));
     }
 
@@ -1193,6 +1213,8 @@ void main() {
   bool inCloud = false;
   int emptyStreak = 0;
   float stepIdx = 0.0;
+  float hitStepIdx = -1.0;
+  float skipStride = mix(2.0, 1.6, uSkyscapeHero);
 
   for (int i = 0; i < 128; i++) {
     float t = tStart + fineStep * (stepIdx + rayJitter);
@@ -1204,22 +1226,25 @@ void main() {
     float baseProbe = sampleBaseOnly(uvw);
 
     if (!inCloud) {
-      if (baseProbe > 0.004) {
+      if (baseProbe > 0.003) {
         inCloud = true;
         emptyStreak = 0;
-        stepIdx = max(0.0, stepIdx - mix(2.0, 2.5, uSkyscapeHero));
+        hitStepIdx = stepIdx;
+        stepIdx = max(0.0, stepIdx - skipStride);
         continue;
       }
-      stepIdx += mix(2.0, 2.5, uSkyscapeHero);
+      stepIdx += skipStride;
       continue;
     }
 
     if (baseProbe <= 0.003) {
-      emptyStreak++;
-      if (emptyStreak >= 3) {
-        inCloud = false;
-        stepIdx += 1.0;
-        continue;
+      if (stepIdx >= hitStepIdx) {
+        emptyStreak++;
+        if (emptyStreak >= 3) {
+          inCloud = false;
+          stepIdx += 1.0;
+          continue;
+        }
       }
     } else {
       emptyStreak = 0;
@@ -1446,7 +1471,7 @@ void main() {
   float stepLen = (tEnd - tStart) / float(STEPS);
   float fIdx = float(uFrameIndex & 63);
   vec2 bnShift = vec2(mod(fIdx * 23.0, 64.0), mod(fIdx * 37.0, 64.0));
-  float jitter = fract(texture(uBlueNoiseTex, (gl_FragCoord.xy + bnShift + 0.5) * (1.0 / 64.0)).r + fIdx * 0.61803398875);
+  float jitter = fract(textureLod(uBlueNoiseTex, (gl_FragCoord.xy + bnShift + 0.5) * (1.0 / 64.0), 0.0).r + fIdx * 0.61803398875);
   vec3 invBoxSize = 1.0 / (2.0 * uBoxHalf);
 
   float sunDaylight = smoothstep(-0.08, 0.06, uSunDir.y);

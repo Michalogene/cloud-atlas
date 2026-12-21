@@ -287,22 +287,44 @@ export class VolumetricCloudSystem {
     this.material.uniforms.uHeroClearRadius.value = Math.max(0, radiusKm);
   }
 
-  public getHdrRenderState(): { maxSteps: number; lightSteps: number; hdrEncodeScale: number; frameIndex: number } {
+  public getHdrRenderState(): {
+    maxSteps: number;
+    lightSteps: number;
+    hdrEncodeScale: number;
+    frameIndex: number;
+    fullRes: [number, number];
+    subPixelOffset: [number, number];
+  } {
     const u = this.material.uniforms;
+    const fr = u.uFullRes.value as THREE.Vector2;
+    const sp = u.uSubPixelOffset.value as THREE.Vector2;
     return {
       maxSteps: u.uMaxSteps.value as number,
       lightSteps: u.uLightSteps.value as number,
       hdrEncodeScale: u.uHdrEncodeScale.value as number,
       frameIndex: u.uFrameIndex.value as number,
+      fullRes: [fr.x, fr.y],
+      subPixelOffset: [sp.x, sp.y],
     };
   }
 
-  public setHdrRenderState(state: { maxSteps?: number; lightSteps?: number; hdrEncodeScale?: number; frameIndex?: number }): void {
+  public setHdrRenderState(state: {
+    maxSteps?: number;
+    lightSteps?: number;
+    hdrEncodeScale?: number;
+    frameIndex?: number;
+    fullRes?: [number, number];
+    subPixelOffset?: [number, number];
+  }): void {
     const u = this.material.uniforms;
     if (state.maxSteps !== undefined) u.uMaxSteps.value = state.maxSteps;
     if (state.lightSteps !== undefined) u.uLightSteps.value = state.lightSteps;
     if (state.hdrEncodeScale !== undefined) u.uHdrEncodeScale.value = state.hdrEncodeScale;
     if (state.frameIndex !== undefined) u.uFrameIndex.value = state.frameIndex;
+    if (state.fullRes !== undefined) (u.uFullRes.value as THREE.Vector2).set(state.fullRes[0], state.fullRes[1]);
+    if (state.subPixelOffset !== undefined) {
+      (u.uSubPixelOffset.value as THREE.Vector2).set(state.subPixelOffset[0], state.subPixelOffset[1]);
+    }
   }
 
   public getDetailTexture(): THREE.Data3DTexture {
