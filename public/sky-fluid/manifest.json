@@ -1,8 +1,158 @@
 {
   "version": 1,
-  "ready": false,
+  "ready": true,
   "pipeline": "sky-v4-navier-stokes",
-  "note": "Placeholder manifest while Colab fluid textures are not yet deposited. Run scripts/generate_sky_v4_fluid.ipynb on Google Colab and extract sky_v4_fluid_pack.zip directly into public/sky-fluid/.",
+  "gpu": "Tesla T4",
+  "simGrids": {
+    "shape": [
+      160,
+      160,
+      160
+    ],
+    "detail": [
+      112,
+      112,
+      112
+    ],
+    "weather": [
+      512,
+      512
+    ]
+  },
+  "exportGrids": {
+    "shape": [
+      96,
+      96,
+      96
+    ],
+    "detail": [
+      64,
+      64,
+      64
+    ],
+    "weather": [
+      256,
+      256
+    ]
+  },
+  "bitDepths": {
+    "shape": [
+      7,
+      6,
+      6,
+      6
+    ],
+    "detail": [
+      7,
+      6,
+      6,
+      6
+    ],
+    "weather": [
+      8,
+      8,
+      8,
+      8
+    ]
+  },
+  "bytes": {
+    "shape": 2408898,
+    "detail": 728901,
+    "weather": 222295
+  },
+  "totalCompressedBytes": 3360094,
+  "channelStats": {
+    "shape": [
+      {
+        "mean": 0.5253,
+        "std": 0.238,
+        "p10": 0.2031,
+        "p50": 0.5297,
+        "p90": 0.8419
+      },
+      {
+        "mean": 0.555,
+        "std": 0.2351,
+        "p10": 0.2303,
+        "p50": 0.5686,
+        "p90": 0.8589
+      },
+      {
+        "mean": 0.5558,
+        "std": 0.2364,
+        "p10": 0.2282,
+        "p50": 0.5706,
+        "p90": 0.8604
+      },
+      {
+        "mean": 0.5453,
+        "std": 0.2337,
+        "p10": 0.2243,
+        "p50": 0.5574,
+        "p90": 0.8476
+      }
+    ],
+    "detail": [
+      {
+        "mean": 0.5636,
+        "std": 0.2359,
+        "p10": 0.2369,
+        "p50": 0.5789,
+        "p90": 0.8673
+      },
+      {
+        "mean": 0.5551,
+        "std": 0.2349,
+        "p10": 0.2297,
+        "p50": 0.5696,
+        "p90": 0.8576
+      },
+      {
+        "mean": 0.5459,
+        "std": 0.2354,
+        "p10": 0.2216,
+        "p50": 0.5581,
+        "p90": 0.8511
+      },
+      {
+        "mean": 0.5062,
+        "std": 0.2311,
+        "p10": 0.198,
+        "p50": 0.5075,
+        "p90": 0.813
+      }
+    ],
+    "weather": [
+      {
+        "mean": 0.4983,
+        "std": 0.2366,
+        "p10": 0.1819,
+        "p50": 0.4973,
+        "p90": 0.816
+      },
+      {
+        "mean": 0.5593,
+        "std": 0.2143,
+        "p10": 0.277,
+        "p50": 0.5693,
+        "p90": 0.8317
+      },
+      {
+        "mean": 0.5042,
+        "std": 0.2276,
+        "p10": 0.2023,
+        "p50": 0.5066,
+        "p90": 0.802
+      },
+      {
+        "mean": 0.5121,
+        "std": 0.2588,
+        "p10": 0.1548,
+        "p50": 0.5156,
+        "p90": 0.8637
+      }
+    ]
+  },
   "files": {
     "shape": "./sky-fluid/sky_shape_fluid.bin.gz",
     "detail": "./sky-fluid/sky_detail_fluid.bin.gz",

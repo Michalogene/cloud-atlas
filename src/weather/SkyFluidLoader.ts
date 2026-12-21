@@ -234,12 +234,12 @@ function makePeriodicRGBA2DTexture(decoded: DecodedSFV4): THREE.DataTexture {
   const [nx, ny] = decoded.dims;
   const tex = new THREE.DataTexture(decoded.rgba, nx, ny, THREE.RGBAFormat, THREE.UnsignedByteType);
   tex.internalFormat = 'RGBA8';
-  tex.minFilter = THREE.LinearFilter;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.flipY = false;
-  tex.generateMipmaps = false;
+  tex.generateMipmaps = true;
   tex.unpackAlignment = 1;
   tex.needsUpdate = true;
   return tex;

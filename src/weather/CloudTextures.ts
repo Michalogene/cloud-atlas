@@ -279,50 +279,73 @@ const mat2 LAT_R26 = mat2(2.0, -1.0, 1.0, 2.0);   // 26.6 deg, scale sqrt(5)
 const mat2 LAT_R63 = mat2(1.0, 2.0, -2.0, 1.0);   // -63.4 deg, scale sqrt(5)
 const mat2 LAT_R18 = mat2(3.0, -1.0, 1.0, 3.0);   // 18.4 deg, scale sqrt(10)
 
+// Smooth 9-tap isotropic Gaussian low-pass on the mipmapped 2D Navier-Stokes weather basis.
+// Eliminates thin razor-sharp 2D vortex ribbons (which would extrude into vertical cloud curtains
+// and marbled ground shadows) while preserving genuine fluid convergence fronts, arcs, and clearings.
+vec4 sampleFluidGaussian(vec2 uv, float lod, float r) {
+  float d = r * 0.70710678;
+  vec4 acc = textureLod(uFluidWeatherTex, fract(uv), lod) * 0.25;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( r,  0.0)), lod) * 0.125;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2(-r,  0.0)), lod) * 0.125;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( 0.0,  r)), lod) * 0.125;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( 0.0, -r)), lod) * 0.125;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( d,  d)), lod) * 0.0625;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2(-d,  d)), lod) * 0.0625;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( d, -d)), lod) * 0.0625;
+  acc += textureLod(uFluidWeatherTex, fract(uv + vec2(-d, -d)), lod) * 0.0625;
+  return acc;
+}
+
+vec4 boostFluidContrast(vec4 v, float gain) {
+  return clamp((v - 0.5) * gain + 0.5, 0.0, 1.0);
+}
+
 vec4 sampleFluidWeather(vec2 uv, vec2 sA, vec2 sB, vec2 sC) {
-  // Multi-scale periodic fluid domain warp driven directly by 2D Navier-Stokes mesoscale basis
-  vec4 wMacro0 = textureLod(uFluidWeatherTex, fract(uv + sA), 0.0);
-  vec4 wMacro1 = textureLod(uFluidWeatherTex, fract(LAT_R45 * uv + sB + vec2(0.17, 0.63)), 0.0);
-  vec2 warp = (vec2(wMacro0.a, wMacro1.a) - 0.5) * 0.24 + (vec2(wMacro0.b, wMacro1.r) - 0.5) * 0.08;
+  // Gentle synoptic-scale fluid domain warp (no thin filament tangling!)
+  vec4 wWarp0 = boostFluidContrast(sampleFluidGaussian(uv + sA, 3.0, 0.038), 2.35);
+  vec4 wWarp1 = boostFluidContrast(sampleFluidGaussian(LAT_R45 * uv + sB + vec2(0.17, 0.63), 3.0, 0.038), 2.35);
+  vec2 warp = (vec2(wWarp0.a, wWarp1.a) - 0.5) * 0.095 + (vec2(wWarp0.b, wWarp1.r) - 0.5) * 0.035;
 
-  vec4 wFineW = textureLod(uFluidWeatherTex, fract(LAT_R26 * uv + sC + warp * 0.35 + vec2(0.41, 0.29)), 0.0);
-  vec2 fineWarp = (wFineW.ra - 0.5) * 0.06;
+  // Multi-scale strictly band-limited Navier-Stokes mesoscale fields:
+  //   fSyn: broad 25-45 km synoptic fronts & blue-sky corridors (sigma ~12 px)
+  //   fMac: 10-20 km advected cumulus banks & convergence streets (sigma ~7 px)
+  //   fMed: 6-12 km organic cumulus clusters & dome tops (sigma ~4.5 px, never raw spaghetti!)
+  vec4 fSyn = boostFluidContrast(sampleFluidGaussian(uv + sA * 0.7 + warp * 0.45, 3.0, 0.036), 2.45);
+  vec4 fMac = boostFluidContrast(sampleFluidGaussian(uv + sB + warp * 0.85 + vec2(0.29, 0.41), 2.2, 0.022), 1.95);
+  vec4 fMed = boostFluidContrast(sampleFluidGaussian(LAT_R45 * uv + sC + warp * 0.65 + vec2(0.31, 0.57), 2.0, 0.019), 1.80);
 
-  // R: Hierarchical Fluid Macro Coverage (synoptic fronts + mesoscale convergence bands + fluid open-cell domes)
-  vec4 fSyn = textureLod(uFluidWeatherTex, fract(uv + sA * 0.7 + warp * 0.55), 0.0);
-  vec4 fMac = textureLod(uFluidWeatherTex, fract(LAT_R45 * uv + sB + warp * 0.85 + fineWarp), 0.0);
-  vec4 fMed = textureLod(uFluidWeatherTex, fract(LAT_R26 * uv + sC + warp * 0.65 + fineWarp + vec2(0.31, 0.57)), 0.0);
-  vec4 fHi  = textureLod(uFluidWeatherTex, fract(LAT_R18 * uv + sA + warp * 0.45 + fineWarp + vec2(0.67, 0.19)), 0.0);
+  // Subtle low-frequency synoptic envelope (period 2) guarantees wide distinct clear sky corridors across seeds
+  float synAnchor = perlinFbm2D(fract(uv + sA * 0.7 + warp * 0.55), 2.0);
 
   float wCell = clamp(uCellMix, 0.18, 0.50);
   float covRaw =
-    fSyn.r * ((1.0 - wCell) * 0.38) +
-    fMac.r * ((1.0 - wCell) * 0.40) +
-    fMed.b * ((1.0 - wCell) * 0.22) +
-    fMed.r * (wCell * 0.62) +
-    fHi.b  * (wCell * 0.38);
-  // Subtle zero-mean fine cellular modulation & fair-weather fractus wisps around main banks
-  covRaw += (fHi.r - 0.50) * 0.075;
-  float coverageField = remap(covRaw, 0.21, 0.78, 0.0, 1.0);
+    synAnchor * 0.22 +
+    fSyn.r * ((1.0 - wCell) * 0.42) +
+    fMac.r * ((1.0 - wCell) * 0.36) +
+    fMed.r * (wCell * 0.54) +
+    fMed.b * (wCell * 0.24);
+  float coverageField = remap(covRaw, 0.27, 0.80, 0.0, 1.0);
 
-  // G: Fluid Volumetric Holes / Open-Cell Clearing Pockets (smooth advected rifts, zero circular Voronoi stamps!)
-  vec4 hLarge = textureLod(uFluidWeatherTex, fract(uv + sB + warp * 0.80 + vec2(0.23, 0.71)), 0.0);
-  vec4 hMed   = textureLod(uFluidWeatherTex, fract(LAT_R63 * uv + sC + warp * 0.55 + fineWarp + vec2(0.53, 0.13)), 0.0);
-  float holeLarge = smoothstep(0.08, 0.72, hLarge.g);
-  float holeMed   = smoothstep(0.10, 0.76, hMed.g);
-  float edgePerturb = (fHi.a - 0.5) * 0.22;
-  float holeField = clamp(min(holeLarge, mix(1.0, holeMed * 1.06, 0.82)) + edgePerturb, 0.0, 1.0);
+  // G: Fluid Volumetric Holes / Open-Cell Clearing Pockets
+  // Calibrated to match procedural sky-v3 clearing ratio (keeps Storm ceilings brooding while
+  // letting Broken / Inside carve dramatic, smooth advected fluid rifts with zero Voronoi circles!)
+  vec4 hLarge = boostFluidContrast(sampleFluidGaussian(uv + sB + warp * 0.70 + vec2(0.23, 0.71), 2.8, 0.032), 2.20);
+  vec4 hMed   = boostFluidContrast(sampleFluidGaussian(LAT_R45 * uv + sC + warp * 0.50 + vec2(0.53, 0.13), 2.0, 0.020), 1.85);
+  float holeLarge = smoothstep(0.06, 0.44, hLarge.g);
+  float holeMed   = smoothstep(0.08, 0.48, hMed.g);
+  float edgePerturb = (fMed.a - 0.5) * 0.13;
+  float holeField = clamp(min(holeLarge, mix(1.0, holeMed * 1.08, 0.58)) + edgePerturb, 0.0, 1.0);
 
-  // B: Multi-Scale Fluid Cloud Top Relief (sea-of-clouds domes + convective towers + fluid shear ridges)
-  float hMacro = fSyn.b * 0.34 + fMac.b * 0.36;
-  float hCells = fMed.b * 0.20 + fHi.b * 0.10;
+  // B: Multi-Scale Fluid Cloud Top Relief (rolling sea-of-clouds domes + convective towers)
+  float hMacro = fSyn.b * 0.36 + fMac.b * 0.38;
+  float hCells = fMed.b * 0.26;
   float ridge = 1.0 - abs(fMac.a * 2.0 - 1.0);
-  float heightField = hMacro + hCells * 0.86 + (ridge * ridge) * 0.14;
-  heightField = remap(heightField, 0.17, 0.82, 0.0, 1.0);
-  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.54 + heightField * 0.46;
+  float heightField = hMacro + hCells * 0.88 + (ridge * ridge) * 0.12;
+  heightField = remap(heightField, 0.16, 0.82, 0.0, 1.0);
+  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.56 + heightField * 0.44;
 
   // A: Regional Fluid Cloud Type / Moisture Variation
-  float typeField = clamp(fSyn.a * 0.58 + fMac.a * 0.42, 0.0, 1.0);
+  float typeField = clamp(fSyn.a * 0.60 + fMac.a * 0.40, 0.0, 1.0);
 
   return vec4(coverageField, holeField, heightField, typeField);
 }
@@ -606,10 +629,11 @@ function createWeatherBaker(
     THREE.RGBAFormat,
     THREE.UnsignedByteType
   );
-  dummyFluidTex.minFilter = THREE.LinearFilter;
+  dummyFluidTex.minFilter = THREE.LinearMipmapLinearFilter;
   dummyFluidTex.magFilter = THREE.LinearFilter;
   dummyFluidTex.wrapS = THREE.RepeatWrapping;
   dummyFluidTex.wrapT = THREE.RepeatWrapping;
+  dummyFluidTex.generateMipmaps = true;
   dummyFluidTex.needsUpdate = true;
 
   const scene = new THREE.Scene();

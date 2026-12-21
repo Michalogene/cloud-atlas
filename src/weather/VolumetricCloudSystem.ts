@@ -120,6 +120,7 @@ export class VolumetricCloudSystem {
         uStorminess: { value: 0.0 },
         uDensity: { value: 2.8 },
         uDetail: { value: 0.5 },
+        uFluidMode: { value: 0.0 },
         uWindOffset: { value: this.windOffset },
         uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
         uSeedShapeOffset: { value: new THREE.Vector3(0, 0, 0) },
@@ -257,10 +258,12 @@ export class VolumetricCloudSystem {
     if (wantFluid && this.fluidBundle) {
       u.uShapeTex.value = this.fluidBundle.shapeTex;
       u.uDetailTex.value = this.fluidBundle.detailTex;
+      u.uFluidMode.value = 1.0;
       this.textures.setFluidWeatherBasis(this.fluidBundle.weatherBasisTex);
     } else {
       u.uShapeTex.value = this.textures.shapeTex;
       u.uDetailTex.value = this.textures.detailTex;
+      u.uFluidMode.value = 0.0;
       this.textures.setFluidWeatherBasis(null);
     }
 

@@ -50,6 +50,7 @@ uniform float uLayerThickness;  // km (default ~2.7)
 uniform float uStorminess;      // 0..1
 uniform float uDensity;         // optical density multiplier
 uniform float uDetail;          // detail erosion strength 0..1
+uniform float uFluidMode;       // 0 = procedural sky-v3 (bit-exact), 1 = Navier-Stokes fluid sky-v4
 uniform vec2 uWindOffset;       // km advected horizontal drift (unified world space)
 uniform vec2 uSeedWeatherOffset;// km deterministic per-seed weather shift
 uniform vec3 uSeedShapeOffset;  // 3D deterministic per-seed cloud volume offset
@@ -229,8 +230,10 @@ vec3 computeShapeCoord(vec3 p, float hNorm, float localType, vec4 cachedWB) {
   );
   vec3 pShifted = pAdv + windShear + convectiveLean + uSeedShapeOffset;
   vec2 rotXZ = WEATHER_ROT_A * pShifted.xz;
-  // Broader horizontal cumulus scale (6.9 km span) vs vertical (4.8 km) -> natural wide-based cumulus (no tall cylinders in S5!)
-  return vec3(rotXZ.x * 0.145, pShifted.y * 0.195, rotXZ.y * 0.145);
+  // Broader horizontal cumulus scale (6.9 km procedural / 8.3 km fluid) vs vertical -> natural monumental cumulus
+  float xyScale = mix(0.145, 0.120, uFluidMode);
+  float yScale = mix(0.195, 0.168, uFluidMode);
+  return vec3(rotXZ.x * xyScale, pShifted.y * yScale, rotXZ.y * xyScale);
 }
 
 // Organic vertical canyon opening around the camera ONLY when Inside a broken-holes cloud layer
@@ -437,10 +440,11 @@ float sampleCloudDensityFromWeather(
   if (detMix > 0.004) {
     vec3 pAdv = vec3(p.x + uWindOffset.x, p.y, p.z + uWindOffset.y);
     vec3 windShear = vec3(0.38, 0.0, 0.22) * (hNorm * hNorm);
-    vec3 swirlWarp = (shape.gba - 0.5) * 0.42;
+    vec3 swirlSrc = mix(shape.gba, vec3(shape.r, shape.g, shape.r * 0.5 + shape.b * 0.5), uFluidMode);
+    vec3 swirlWarp = (swirlSrc - 0.5) * mix(0.42, 0.24, uFluidMode);
     vec3 detailPos = pAdv + windShear * 1.1 + swirlWarp + uSeedShapeOffset * 0.5;
     vec2 detRotXZ = WEATHER_ROT_B * detailPos.xz;
-    vec3 detailCoord = vec3(detRotXZ.x, detailPos.y, detRotXZ.y) * 1.18;
+    vec3 detailCoord = vec3(detRotXZ.x, detailPos.y, detRotXZ.y) * mix(1.18, 1.04, uFluidMode);
     outDetCoord = detailCoord;
 
     // Octave 1 (96^3 Worley): primary billowing cauliflower lobes & stratocumulus underside pouches
@@ -460,7 +464,7 @@ float sampleCloudDensityFromWeather(
     float detCarve = mix(1.0 - detFbm * 0.72, 1.0 - detFbm, flatBaseProtect);
     float shellMask = max(smoothstep(0.96, 0.04, baseMass), max(overcastLock * 0.68, deckUnderBand * 0.84));
     float topBillow = smoothstep(0.45, 0.90, hRel);
-    float erodeAmt = detCarve * mix(0.56, 0.74, deckUnderBand) * uDetail * detailLod * shellMask * (1.0 + 0.36 * topBillow);
+    float erodeAmt = detCarve * mix(0.56, 0.74, deckUnderBand) * mix(1.0, 0.96, uFluidMode) * uDetail * detailLod * shellMask * (1.0 + 0.36 * topBillow);
     float carved = remap(baseMass, erodeAmt, 1.0, 0.0, 1.0);
 
     // Octave 2 (Nyquist-clean fade out to 24 km): crisp close/mid turbulent micro-relief without border speckles!
@@ -474,7 +478,7 @@ float sampleCloudDensityFromWeather(
       vec4 hi = textureLod(uDetailTex, hiCoord, 0.0);
       float hiOct2 = smoothstep(14.0, 2.5, tDist);
       microFbm = (hi.r * 0.52 + hi.g * 0.32 + hi.b * (0.16 * hiOct2)) / (0.84 + 0.16 * hiOct2);
-      float hiAmp = mix(0.42, 0.68, max(deckUnderBand, uStorminess * 0.85));
+      float hiAmp = mix(0.42, 0.68, max(deckUnderBand, uStorminess * 0.85)) * mix(1.0, 0.94, uFluidMode);
       // Gate micro-relief strictly inside existing sculpted cloud mass so zero isolated dots spawn in empty fringe air
       float massGate = smoothstep(0.025, 0.18, carved);
       float hiRelief = (microFbm - 0.48) * hiAmp * uDetail * shellMask * medW * massGate;
