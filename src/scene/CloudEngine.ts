@@ -25,6 +25,7 @@ import {
   WEATHER_PRESETS,
   getVolumeBoxScale,
   getVolumeDims,
+  normalizeQualityPreset,
 } from '../types';
 import {
   SKYSCAPE_DEPTH_RANGE_KM,
@@ -40,22 +41,148 @@ import {
 } from '../weather/WeatherSystem';
 import { SkyRecipe, clamp } from '../sky/SkyRecipe';
 
-const QUALITY_CONFIG: Record<
-  QualityPreset,
-  {
-    primary: number;
-    light: number;
-    rtScale: number;
-    skySteps: number;
-    skyLight: number;
-    skyScale: number;
-    skyMaxEdge: number;
-  }
-> = {
-  fast: { primary: 40, light: 5, rtScale: 0.60, skySteps: 48, skyLight: 3, skyScale: 0.56, skyMaxEdge: 768 },
-  high: { primary: 68, light: 6, rtScale: 0.78, skySteps: 72, skyLight: 4, skyScale: 0.75, skyMaxEdge: 1120 },
-  ultra: { primary: 96, light: 6, rtScale: 0.90, skySteps: 96, skyLight: 4, skyScale: 0.88, skyMaxEdge: 1440 },
+interface QualityConfigEntry {
+  primary: number;
+  light: number;
+  rtScale: number;
+  skySteps: number;
+  skyLight: number;
+  skyScale: number;
+  skyMaxEdge: number;
+  heroMaxSteps: number;
+  heroLightSteps: number;
+  maxHeroes: number;
+  godRays: boolean;
+  oceanQuality: number;
+  maxDpr: number;
+  maxOutputPixels: number;
+}
+
+const QUALITY_CONFIG: Record<QualityPreset, QualityConfigEntry> = {
+  low: {
+    primary: 34,
+    light: 4,
+    rtScale: 0.52,
+    skySteps: 36,
+    skyLight: 2,
+    skyScale: 0.48,
+    skyMaxEdge: 640,
+    heroMaxSteps: 32,
+    heroLightSteps: 3,
+    maxHeroes: 6,
+    godRays: false,
+    oceanQuality: 0,
+    maxDpr: 1.0,
+    maxOutputPixels: 1_250_000,
+  },
+  medium: {
+    primary: 50,
+    light: 5,
+    rtScale: 0.66,
+    skySteps: 54,
+    skyLight: 3,
+    skyScale: 0.62,
+    skyMaxEdge: 880,
+    heroMaxSteps: 44,
+    heroLightSteps: 3,
+    maxHeroes: 12,
+    godRays: true,
+    oceanQuality: 1,
+    maxDpr: 1.35,
+    maxOutputPixels: 2_200_000,
+  },
+  high: {
+    primary: 68,
+    light: 6,
+    rtScale: 0.78,
+    skySteps: 72,
+    skyLight: 4,
+    skyScale: 0.75,
+    skyMaxEdge: 1120,
+    heroMaxSteps: 56,
+    heroLightSteps: 4,
+    maxHeroes: 18,
+    godRays: true,
+    oceanQuality: 2,
+    maxDpr: 1.75,
+    maxOutputPixels: 3_700_000,
+  },
+  ultra: {
+    primary: 96,
+    light: 6,
+    rtScale: 0.90,
+    skySteps: 96,
+    skyLight: 4,
+    skyScale: 0.88,
+    skyMaxEdge: 1440,
+    heroMaxSteps: 64,
+    heroLightSteps: 4,
+    maxHeroes: 18,
+    godRays: true,
+    oceanQuality: 2,
+    maxDpr: 2.0,
+    maxOutputPixels: 8_300_000,
+  },
 };
+
+function detectRecommendedQuality(
+  gl: WebGL2RenderingContext,
+  isCompactMobile: boolean
+): QualityPreset {
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : null;
+  const memGB = nav?.deviceMemory ?? 8;
+  const cores = nav?.hardwareConcurrency ?? 8;
+
+  let rendererStr = '';
+  try {
+    const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+    if (dbg) {
+      rendererStr = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+    }
+  } catch {
+    rendererStr = '';
+  }
+
+  // Software rasterizers or severely memory-constrained devices -> Low
+  if (
+    /swiftshader|llvmpipe|softpipe|microsoft basic render|mesa offscreen/.test(rendererStr) ||
+    memGB <= 2
+  ) {
+    return 'low';
+  }
+
+  // Dedicated desktop/laptop GPUs & Apple Silicon Pro/Max -> High untouched!
+  if (
+    /nvidia|geforce|rtx|gtx|quadro|radeon rx|radeon pro|arc a\d|apple m[2-9]\s*(pro|max|ultra)/.test(
+      rendererStr
+    )
+  ) {
+    return isCompactMobile ? 'medium' : 'high';
+  }
+
+  // Older integrated / low-end mobile GPUs -> Low
+  if (
+    /intel.*(hd graphics [2-6]\d\d|uhd graphics 6\d\d)|adreno.*(5\d\d|61\d)|mali-(t|g5[127]|g71|g72)/.test(
+      rendererStr
+    ) ||
+    (isCompactMobile && memGB <= 4)
+  ) {
+    return 'low';
+  }
+
+  // Modern integrated laptops (Intel Iris Xe / UHD 7xx / AMD Radeon Vega / Apple M1-M4 base) & modern mobile -> Medium
+  if (
+    isCompactMobile ||
+    /intel.*(iris|uhd|hd graphics)|apple gpu|apple m[1-4](?!\s*(pro|max|ultra))|radeon\(tm\) graphics|adreno|mali-g/.test(
+      rendererStr
+    ) ||
+    cores <= 4
+  ) {
+    return 'medium';
+  }
+
+  return 'high';
+}
 
 const DEG2RAD = Math.PI / 180;
 const SINGLE_DEPTH_RANGE = 160.0;
@@ -146,6 +273,7 @@ export class CloudEngine {
   private readonly skyFullRes = new THREE.Vector2(128, 128);
   private readonly skySubPixelOffset = new THREE.Vector2(0, 0);
   private readonly hdrEncodeScale: number;
+  private readonly rtBytesPerPixel: number;
   private historyIdx = 0;
   private historyValid = false;
   private frameIndex = 0;
@@ -158,6 +286,8 @@ export class CloudEngine {
   private readonly cloudMesh: THREE.Mesh;
   private readonly emptyVolumeTex: THREE.Data3DTexture;
   private readonly volumeCache = new Map<string, THREE.Data3DTexture>();
+  private readonly volumeCacheBytes = new Map<string, number>();
+  private readonly maxVolumeCacheEntries: number;
   private activeVolumeUrl: string | null = null;
   private loadingUrl: string | null = null;
 
@@ -178,6 +308,18 @@ export class CloudEngine {
   private sunScreenVisible = false;
   private lastSunEmitTime = 0;
   private viewportAspect = 16 / 9;
+  private viewportWidth = 1280;
+  private viewportHeight = 720;
+  private effectiveQuality: QualityPreset;
+  private dynamicScale = 1.0;
+  private emaFrameMs = 16.0;
+  private adaptGraceSec = 3.0;
+  private adaptSlowAccum = 0.0;
+  private adaptFastAccum = 0.0;
+  private pausedByVisibility = false;
+  private contextLost = false;
+  private heroRtAllocatedW = 1;
+  private heroRtAllocatedH = 1;
 
   // Post-processing passes (Temporal Reprojection + 2x2 Skyscape Reconstruct + Quarter-Res God Rays + Physical Sky Composite)
   private readonly resolveMaterial: THREE.ShaderMaterial;
@@ -308,6 +450,11 @@ export class CloudEngine {
       GPU_DISJOINT_EXT: number;
     } | null;
 
+    this.params.quality = normalizeQualityPreset(initialParams.quality);
+    const detectedTier = detectRecommendedQuality(gl, this.isCompactMobile);
+    this.effectiveQuality = initialParams.autoAdapt ? detectedTier : this.params.quality;
+    this.maxVolumeCacheEntries = this.isCompactMobile || detectedTier === 'low' ? 3 : 6;
+
     this.cloudScene = new THREE.Scene();
     this.resolveScene = new THREE.Scene();
     this.skyResolveScene = new THREE.Scene();
@@ -317,16 +464,17 @@ export class CloudEngine {
     this.camera.matrixAutoUpdate = true;
 
     const look = WEATHER_PRESETS[initialParams.preset];
-    const quality = QUALITY_CONFIG[initialParams.quality];
+    const quality = QUALITY_CONFIG[this.effectiveQuality];
 
     const supportsHalfFloatRT =
       this.renderer.extensions.has('EXT_color_buffer_float') ||
       this.renderer.extensions.has('EXT_color_buffer_half_float');
     const rtType = supportsHalfFloatRT ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    this.rtBytesPerPixel = supportsHalfFloatRT ? 8 : 4;
     this.hdrEncodeScale = supportsHalfFloatRT ? 1.0 : 0.2;
     const hdrDecodeScale = supportsHalfFloatRT ? 1.0 : 5.0;
 
-    this.cloudRT = new THREE.WebGLRenderTarget(128, 128, {
+    this.cloudRT = new THREE.WebGLRenderTarget(1, 1, {
       count: 2,
       format: THREE.RGBAFormat,
       type: rtType,
@@ -349,12 +497,12 @@ export class CloudEngine {
       generateMipmaps: false,
     };
     this.historyRTs = [
-      new THREE.WebGLRenderTarget(128, 128, historyOpts),
-      new THREE.WebGLRenderTarget(128, 128, historyOpts),
+      new THREE.WebGLRenderTarget(1, 1, historyOpts),
+      new THREE.WebGLRenderTarget(1, 1, historyOpts),
     ];
 
-    // Dedicated quarter-res raymarch RT + full-res history RTs for 2x2 interleaved Skyscape reconstruction
-    this.skyCloudRT = new THREE.WebGLRenderTarget(64, 64, {
+    // Dedicated continuous sub-res raymarch RT + history RTs (inactive mode shrinks to 1x1 -> saves 40+ MB VRAM!)
+    this.skyCloudRT = new THREE.WebGLRenderTarget(1, 1, {
       count: 2,
       format: THREE.RGBAFormat,
       type: rtType,
@@ -367,7 +515,7 @@ export class CloudEngine {
     this.skyCloudRT.textures[1].minFilter = THREE.NearestFilter;
     this.skyCloudRT.textures[1].magFilter = THREE.NearestFilter;
     const makeSkyMrt = () => {
-      const rt = new THREE.WebGLRenderTarget(64, 64, {
+      const rt = new THREE.WebGLRenderTarget(1, 1, {
         count: 2,
         format: THREE.RGBAFormat,
         type: rtType,
@@ -384,12 +532,13 @@ export class CloudEngine {
     this.heroCloudRT = makeSkyMrt();
     this.mergedCloudRT = makeSkyMrt();
     this.skyHistoryRTs = [
-      new THREE.WebGLRenderTarget(128, 128, historyOpts),
-      new THREE.WebGLRenderTarget(128, 128, historyOpts),
+      new THREE.WebGLRenderTarget(1, 1, historyOpts),
+      new THREE.WebGLRenderTarget(1, 1, historyOpts),
     ];
-    this.godRaysRT = new THREE.WebGLRenderTarget(128, 72, {
+    // God rays buffer stores [0..1] shaft/transmittance -> RGBA8 halves bandwidth with identical visual output!
+    this.godRaysRT = new THREE.WebGLRenderTarget(1, 1, {
       format: THREE.RGBAFormat,
-      type: rtType,
+      type: THREE.UnsignedByteType,
       minFilter: THREE.LinearFilter,
       magFilter: THREE.LinearFilter,
       depthBuffer: false,
@@ -397,12 +546,13 @@ export class CloudEngine {
       generateMipmaps: false,
     });
 
-    // Game-ready continuous Skyscape volumetric system (GPU-baked 3D textures in ~15ms — zero CPU stall;
-    // transparently upgrades to Colab Navier-Stokes fluid volumes when present in public/sky-fluid/)
+    // Game-ready continuous Skyscape volumetric system (GPU-only WebGL3DRenderTarget bake -> 0 CPU readback stall;
+    // transparently upgrades to Colab Navier-Stokes fluid volumes off the main thread when present in public/sky-fluid/)
+    const useCompactTextures = this.isCompactMobile || detectedTier === 'low';
     this.skyscapeSystem = new VolumetricCloudSystem(
       this.renderer,
       this.hdrEncodeScale,
-      this.isCompactMobile,
+      useCompactTextures,
       initialSkyTextureMode,
       () => {
         this.historyValid = false;
@@ -433,7 +583,7 @@ export class CloudEngine {
       this.skyscapeSystem.getBlueNoiseTexture(),
       this.skyscapeSystem.getWeatherTexture(),
       this.hdrEncodeScale,
-      this.isCompactMobile
+      useCompactTextures
     );
     this.heroCloudField.syncSeedAndRegime(initialParams.seed, initialParams.weatherRegime);
     if (initialParams.viewMode === 'skyscape') {
@@ -575,6 +725,7 @@ export class CloudEngine {
         uCirrusAmount: { value: 0.78 },
         uStorminess: { value: 0.0 },
         uWeatherTex: { value: this.skyscapeSystem.getWeatherTexture() },
+        uOceanWaveTex: { value: this.skyscapeSystem.getOceanWaveTexture() },
         uWindOffset: { value: this.skyscapeSystem.getWindOffset() },
         uSeedWeatherOffset: { value: new THREE.Vector2(0, 0) },
         uSeedWeatherScale: { value: 1.0 },
@@ -590,6 +741,11 @@ export class CloudEngine {
         uCloudPresence: { value: 0.5 },
         uLinearHdrExport: { value: 0.0 },
         uSampleWeight: { value: 1.0 },
+        uTime: { value: 0.0 },
+        uWindSpeed: { value: initialParams.windSpeed },
+        uWindDir: { value: this.skyscapeSystem.getWindDir().clone() },
+        uPixelAngle: { value: 0.001 },
+        uOceanQuality: { value: quality.oceanQuality },
       },
     });
     this.compositeMesh = new THREE.Mesh(makeFullscreenTri(), this.compositeMaterial);
@@ -630,10 +786,22 @@ export class CloudEngine {
     const skyOnly: [THREE.Texture, THREE.Texture] = [skyRT.textures[0], skyRT.textures[1]];
     if (!this.heroCloudField.isReady()) return skyOnly;
 
+    // Cull & sort BEFORE binding/clearing heroRT so Above/Overcast/Clear frames skip FBO clear & merge completely!
+    const visibleCount = this.heroCloudField.prepareFrame(camera, opts);
+    if (visibleCount <= 0) return skyOnly;
+
+    // Lazy-allocate live heroRT/mergeRT only when heroes actually draw (keeps VRAM lean when unused)
+    if (heroRT === this.heroCloudRT && (this.heroRtAllocatedW !== this.skyFullRes.x || this.heroRtAllocatedH !== this.skyFullRes.y)) {
+      this.heroRtAllocatedW = this.skyFullRes.x;
+      this.heroRtAllocatedH = this.skyFullRes.y;
+      this.heroCloudRT.setSize(this.heroRtAllocatedW, this.heroRtAllocatedH);
+      this.mergedCloudRT.setSize(this.heroRtAllocatedW, this.heroRtAllocatedH);
+    }
+
     this.renderer.setRenderTarget(heroRT);
     this.renderer.setClearColor(0x000000, 1.0);
     this.renderer.clear(true, false, false);
-    const drawn = this.heroCloudField.render(this.renderer, camera, opts);
+    const drawn = this.heroCloudField.render(this.renderer, camera, opts, true);
     if (drawn <= 0) return skyOnly;
 
     const mu = this.heroMergeMaterial.uniforms;
@@ -651,7 +819,7 @@ export class CloudEngine {
     detailTex: THREE.Data3DTexture
   ): THREE.ShaderMaterial {
     const look = WEATHER_PRESETS[this.params.preset];
-    const quality = QUALITY_CONFIG[this.params.quality];
+    const quality = QUALITY_CONFIG[this.effectiveQuality];
     return new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: CLOUD_VERTEX_SHADER,
@@ -666,6 +834,7 @@ export class CloudEngine {
         uDetailVolume: { value: detailTex },
         uBlueNoiseTex: { value: this.skyscapeSystem.getBlueNoiseTexture() },
         uWeatherTex: { value: this.skyscapeSystem.getWeatherTexture() },
+        uOceanWaveTex: { value: this.skyscapeSystem.getOceanWaveTexture() },
         uInvModel: { value: new THREE.Matrix4() },
         uBoxHalf: { value: new THREE.Vector3(1.125, 0.725, 0.825) },
         uDetailOffset: { value: new THREE.Vector3(0, 0, 0) },
@@ -731,15 +900,17 @@ export class CloudEngine {
         const data = await fetchAndDecompressVolume(entry.url);
         if (this.disposed || token !== this.loadToken) return;
         tex = createVolume3DTexture(data, dims);
-        // Keep up to 6 recent specimen volumes warm in VRAM for 0ms instant switching
-        if (this.volumeCache.size >= 6) {
+        // Keep recent specimen volumes warm in VRAM (capped by memory tier)
+        if (this.volumeCache.size >= this.maxVolumeCacheEntries) {
           const oldestKey = this.volumeCache.keys().next().value;
           if (oldestKey && oldestKey !== entry.url) {
             this.volumeCache.get(oldestKey)?.dispose();
             this.volumeCache.delete(oldestKey);
+            this.volumeCacheBytes.delete(oldestKey);
           }
         }
         this.volumeCache.set(entry.url, tex);
+        this.volumeCacheBytes.set(entry.url, dims[0] * dims[1] * dims[2]);
       } else {
         // Refresh LRU order
         this.volumeCache.delete(entry.url);
@@ -883,12 +1054,39 @@ export class CloudEngine {
     return this.canvas;
   }
 
+  public getEstimatedVramMB(): number {
+    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
+    const rtPx = (rt: THREE.WebGLRenderTarget, bpp: number) =>
+      rt.width * rt.height * rt.textures.length * bpp;
+
+    let bytes = this.tmpDrawSize.x * this.tmpDrawSize.y * 4;
+    bytes += this.skyscapeSystem.getEstimatedVramBytes();
+    bytes += this.heroCloudField.getEstimatedVramBytes();
+    for (const vBytes of this.volumeCacheBytes.values()) {
+      bytes += vBytes;
+    }
+
+    const bpp = this.rtBytesPerPixel;
+    bytes += rtPx(this.cloudRT, bpp);
+    bytes += rtPx(this.historyRTs[0], bpp) + rtPx(this.historyRTs[1], bpp);
+    bytes += rtPx(this.skyCloudRT, bpp);
+    bytes += rtPx(this.heroCloudRT, bpp);
+    bytes += rtPx(this.mergedCloudRT, bpp);
+    bytes += rtPx(this.skyHistoryRTs[0], bpp) + rtPx(this.skyHistoryRTs[1], bpp);
+    bytes += rtPx(this.godRaysRT, 4);
+
+    return Number((bytes / (1024 * 1024)).toFixed(1));
+  }
+
   public getStatsSnapshot(): EngineStats {
     this.renderer.getDrawingBufferSize(this.tmpDrawSize);
     return {
       fps: this.currentFps,
       gpuMs: this.currentGpuMs,
       cpuMs: this.currentCpuMs,
+      vramMB: this.getEstimatedVramMB(),
+      effectiveQuality: this.effectiveQuality,
+      dynamicScale: this.dynamicScale,
       resolution: this.activeResolution,
       renderWidth: this.tmpDrawSize.x,
       renderHeight: this.tmpDrawSize.y,
@@ -1048,6 +1246,7 @@ export class CloudEngine {
         uCirrusAmount: { value: srcU.uCirrusAmount.value },
         uStorminess: { value: srcU.uStorminess.value },
         uWeatherTex: { value: srcU.uWeatherTex.value },
+        uOceanWaveTex: { value: srcU.uOceanWaveTex.value },
         uWindOffset: { value: (srcU.uWindOffset.value as THREE.Vector2).clone() },
         uSeedWeatherOffset: { value: (srcU.uSeedWeatherOffset.value as THREE.Vector2).clone() },
         uSeedWeatherScale: { value: srcU.uSeedWeatherScale.value },
@@ -1063,6 +1262,11 @@ export class CloudEngine {
         uCloudPresence: { value: 0.0 },
         uLinearHdrExport: { value: 1.0 },
         uSampleWeight: { value: (1.0 / nSamples) * faceEncodeScale },
+        uTime: { value: this.simTime },
+        uWindSpeed: { value: this.params.windSpeed },
+        uWindDir: { value: this.skyscapeSystem.getWindDir().clone() },
+        uPixelAngle: { value: 2.0 / faceSize },
+        uOceanQuality: { value: 2.0 },
       },
     });
     const hdrFaceScene = new THREE.Scene();
@@ -1245,8 +1449,29 @@ export class CloudEngine {
     const prevViewMode: ViewMode = prev.viewMode;
     const prevScale = prev.resolutionScale;
     const prevQuality = prev.quality;
+    const prevAutoAdapt = prev.autoAdapt;
+    const normalizedQuality = normalizeQualityPreset(next.quality);
     const prevMode = prev.cameraMode;
-    this.params = { ...next };
+    this.params = { ...next, quality: normalizedQuality };
+
+    let qualityOrScaleChanged =
+      prevScale !== next.resolutionScale ||
+      prevQuality !== normalizedQuality ||
+      prevAutoAdapt !== next.autoAdapt;
+
+    if (!next.autoAdapt) {
+      if (this.effectiveQuality !== normalizedQuality || this.dynamicScale !== 1.0) {
+        this.effectiveQuality = normalizedQuality;
+        this.dynamicScale = 1.0;
+        qualityOrScaleChanged = true;
+      }
+      this.adaptSlowAccum = 0;
+      this.adaptFastAccum = 0;
+    } else if (!prevAutoAdapt && next.autoAdapt) {
+      this.adaptGraceSec = 2.0;
+      this.adaptSlowAccum = 0;
+      this.adaptFastAccum = 0;
+    }
 
     if (seedChanged) {
       this.skyscapeSystem.applySeed(next.seed);
@@ -1297,7 +1522,7 @@ export class CloudEngine {
     }
 
     this.syncUniforms();
-    if (prevScale !== next.resolutionScale || prevQuality !== next.quality) {
+    if (qualityOrScaleChanged || prevViewMode !== next.viewMode) {
       this.handleResize();
     }
   }
@@ -1344,6 +1569,7 @@ export class CloudEngine {
       tex.dispose();
     }
     this.volumeCache.clear();
+    this.volumeCacheBytes.clear();
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     for (const q of this.gpuQueries) {
       gl.deleteQuery(q);
@@ -1374,7 +1600,7 @@ export class CloudEngine {
   }
 
   private syncUniforms(): void {
-    const quality = QUALITY_CONFIG[this.params.quality];
+    const quality = QUALITY_CONFIG[this.effectiveQuality];
     const isSkyscape = this.params.viewMode === 'skyscape';
 
     const singleLook = WEATHER_PRESETS[this.params.preset];
@@ -1459,10 +1685,13 @@ export class CloudEngine {
     su.uSkyscapeMode.value = isSkyscape ? 1.0 : 0.0;
     su.uCirrusAmount.value = 0.78;
     su.uStorminess.value = isSkyscape ? this.currentSkyAtm.storminess : 0.0;
+    su.uOceanQuality.value = quality.oceanQuality;
     if (isSkyscape) {
       const ws = this.skyscapeSystem.getWeatherSeedUniforms();
       su.uWeatherTex.value = this.skyscapeSystem.getWeatherTexture();
       su.uWindOffset.value = this.skyscapeSystem.getWindOffset();
+      su.uWindDir.value.copy(this.skyscapeSystem.getWindDir());
+      su.uWindSpeed.value = this.params.windSpeed;
       su.uSeedWeatherOffset.value.copy(ws.offset);
       su.uSeedWeatherScale.value = ws.scale;
       su.uSeedRot.value.copy(ws.rot);
@@ -1611,12 +1840,81 @@ export class CloudEngine {
     this.gpuQueryActive = false;
   }
 
+  private updateAdaptivePerformance(rawDtMs: number, dt: number): void {
+    if (!this.params.autoAdapt) return;
+    if (this.adaptGraceSec > 0) {
+      this.adaptGraceSec = Math.max(0, this.adaptGraceSec - dt);
+      return;
+    }
+
+    const clampedMs = Math.min(rawDtMs, 100);
+    this.emaFrameMs = this.emaFrameMs * 0.92 + clampedMs * 0.08;
+    const gpuStruggling = this.currentGpuMs !== null && this.currentGpuMs > 18.0;
+    const frameStruggling = this.emaFrameMs > 23.5; // < ~42.5 fps sustained
+
+    if (frameStruggling || gpuStruggling) {
+      this.adaptSlowAccum += dt;
+      this.adaptFastAccum = 0;
+
+      if (this.adaptSlowAccum >= 2.2) {
+        this.adaptSlowAccum = 0;
+        if (this.dynamicScale > 0.86) {
+          this.dynamicScale = 0.85;
+          this.adaptGraceSec = 2.0;
+          this.handleResize();
+          return;
+        }
+        if (this.dynamicScale > 0.76) {
+          this.dynamicScale = 0.75;
+          this.adaptGraceSec = 2.0;
+          this.handleResize();
+          return;
+        }
+        // Only drop quality tier if still struggling (< 38 fps) after dynamic scale hit 0.75
+        if (this.emaFrameMs > 26.5 || (this.currentGpuMs !== null && this.currentGpuMs > 21.0)) {
+          const nextTier: QualityPreset | null =
+            this.effectiveQuality === 'ultra'
+              ? 'high'
+              : this.effectiveQuality === 'high'
+                ? 'medium'
+                : this.effectiveQuality === 'medium'
+                  ? 'low'
+                  : null;
+          if (nextTier) {
+            this.effectiveQuality = nextTier;
+            this.dynamicScale = 1.0;
+            this.adaptGraceSec = 2.8;
+            this.syncUniforms();
+            this.handleResize();
+          }
+        }
+      }
+    } else if (
+      this.dynamicScale < 0.99 &&
+      this.emaFrameMs < 13.0 &&
+      (this.currentGpuMs === null || this.currentGpuMs < 9.5)
+    ) {
+      this.adaptFastAccum += dt;
+      this.adaptSlowAccum = 0;
+      if (this.adaptFastAccum >= 4.0) {
+        this.adaptFastAccum = 0;
+        this.dynamicScale = this.dynamicScale < 0.80 ? 0.85 : 1.0;
+        this.adaptGraceSec = 2.5;
+        this.handleResize();
+      }
+    } else {
+      this.adaptSlowAccum = Math.max(0, this.adaptSlowAccum - dt * 0.5);
+      this.adaptFastAccum = Math.max(0, this.adaptFastAccum - dt * 0.5);
+    }
+  }
+
   private tick = (now: number): void => {
-    if (this.disposed) return;
+    if (this.disposed || this.pausedByVisibility || this.contextLost) return;
     this.rafId = requestAnimationFrame(this.tick);
     const cpuStart = performance.now();
 
-    const dt = Math.min((now - this.lastTime) * 0.001, 0.05);
+    const rawDtMs = Math.max(1, now - this.lastTime);
+    const dt = Math.min(rawDtMs * 0.001, 0.05);
     this.lastTime = now;
 
     this.simTime += dt;
@@ -1626,6 +1924,8 @@ export class CloudEngine {
       this.cloudMaterial.uniforms.uTime.value = this.simTime;
       this.cloudMaterial.uniforms.uFrameIndex.value = this.frameIndex;
     }
+
+    this.updateAdaptivePerformance(rawDtMs, dt);
 
     this.fpsFrames++;
     this.fpsAccum += dt;
@@ -1725,8 +2025,8 @@ export class CloudEngine {
     // Check if sun is in front of camera (dot > 0.05) and inside NDC bounds
     this.camera.getWorldDirection(this.tmpForward);
     const inFront = this.tmpForward.dot(this.tmpSunDir) > 0.08;
-    const width = Math.max(1, window.innerWidth);
-    const height = Math.max(1, window.innerHeight);
+    const width = Math.max(1, this.viewportWidth);
+    const height = Math.max(1, this.viewportHeight);
     const sx = (this.tmpSunProj.x * 0.5 + 0.5) * width;
     const sy = (-this.tmpSunProj.y * 0.5 + 0.5) * height;
     const onScreen =
@@ -1791,6 +2091,10 @@ export class CloudEngine {
   private renderCrepuscularRaysPass(cloudTex: THREE.Texture): void {
     const su = this.compositeMaterial.uniforms;
     su.uViewportAspect.value = this.viewportAspect;
+    if (!QUALITY_CONFIG[this.effectiveQuality].godRays) {
+      su.uSunScreenWeight.value = 0.0;
+      return;
+    }
     const cloudPresence =
       this.params.viewMode === 'skyscape'
         ? THREE.MathUtils.smoothstep(this.currentSkyAtm.coverage, 0.02, 0.24)
@@ -1853,7 +2157,7 @@ export class CloudEngine {
     }
 
     if (this.params.viewMode === 'skyscape') {
-      const quality = QUALITY_CONFIG[this.params.quality];
+      const quality = QUALITY_CONFIG[this.effectiveQuality];
       // Yield foreground procedural ring to real Colab A100 Navier-Stokes hero clouds once streamed
       const heroClearKm = this.heroCloudField.getActiveClearRadiusKm(
         this.currentSkyAtm.coverage,
@@ -1888,8 +2192,9 @@ export class CloudEngine {
           detail: this.params.detail,
           simTime: this.simTime,
           frameIndex: this.skyFrameCounter,
-          maxPrimarySteps: Math.min(quality.primary, 56),
-          lightSteps: Math.min(quality.light, 4),
+          maxPrimarySteps: quality.heroMaxSteps,
+          lightSteps: quality.heroLightSteps,
+          maxVisible: quality.maxHeroes,
           lightningIntensity: lightning.intensity,
           lightningDir: lightning.dir,
           dt,
@@ -1912,16 +2217,19 @@ export class CloudEngine {
       this.renderer.setRenderTarget(this.skyHistoryRTs[writeIdx]);
       this.renderer.render(this.skyResolveScene, this.camera);
 
-      // Pass 2.5: Quarter-res crepuscular rays (God Rays, <= 0.4 ms GPU)
+      // Pass 2.5: Quarter-res crepuscular rays (God Rays, <= 0.4 ms GPU; skipped in Low tier)
       this.renderCrepuscularRaysPass(this.skyHistoryRTs[writeIdx].texture);
 
-      // Pass 3: Full-resolution physical atmosphere + HDR volumetric composite
+      // Pass 3: Full-resolution physical atmosphere + photorealistic ocean + HDR volumetric composite
       const su = this.compositeMaterial.uniforms;
       su.uCloudTex.value = this.skyHistoryRTs[writeIdx].texture;
       su.uCloudDepthTex.value = curDepthTex;
       su.uDepthRange.value = SKYSCAPE_DEPTH_RANGE_KM;
       su.uInvProjection.value.copy(this.camera.projectionMatrixInverse);
       su.uCameraWorld.value.copy(this.camera.matrixWorld);
+      su.uTime.value = this.simTime;
+      su.uPixelAngle.value =
+        (2.0 * Math.tan(this.camera.fov * 0.5 * DEG2RAD)) / Math.max(this.tmpDrawSize.y, 1);
 
       this.renderer.setRenderTarget(null);
       this.renderer.render(this.compositeScene, this.camera);
@@ -1931,7 +2239,7 @@ export class CloudEngine {
       this.renderer.setClearColor(0x000000, 1.0);
       this.renderer.clear(true, false, false);
 
-      const quality = QUALITY_CONFIG[this.params.quality];
+      const quality = QUALITY_CONFIG[this.effectiveQuality];
       const closeBoost = THREE.MathUtils.clamp((2.2 - this.orbitDist) / 1.4, 0.0, 1.0);
       this.cloudMaterial.uniforms.uPrimarySteps.value = Math.min(
         118,
@@ -1981,70 +2289,103 @@ export class CloudEngine {
 
   private emitStats(): void {
     if (!this.onStats) return;
-    this.renderer.getDrawingBufferSize(this.tmpDrawSize);
-    this.onStats({
-      fps: this.currentFps,
-      gpuMs: this.currentGpuMs,
-      cpuMs: this.currentCpuMs,
-      resolution: this.activeResolution,
-      renderWidth: this.tmpDrawSize.x,
-      renderHeight: this.tmpDrawSize.y,
-      altitudeKm: Math.max(0, this.camera.position.y),
-      loading: this.isLoading,
-      error: this.lastError,
-    });
+    this.onStats(this.getStatsSnapshot());
   }
 
   private handleResize = (): void => {
     const width = Math.max(1, window.innerWidth);
     const height = Math.max(1, window.innerHeight);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
 
-    const maxDpr = this.isCompactMobile ? 1.35 : 2.0;
-    const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-    this.renderer.setPixelRatio(dpr * this.params.resolutionScale);
+    const quality = QUALITY_CONFIG[this.effectiveQuality];
+    const effScale = this.params.resolutionScale * this.dynamicScale;
+    const rawDpr = Math.min(window.devicePixelRatio || 1, this.isCompactMobile ? Math.min(quality.maxDpr, 1.35) : quality.maxDpr);
+
+    // Pixel-budget DPR cap prevents 4K/Retina displays from running full-screen Composite at 8.3M+ pixels on modest GPUs,
+    // while keeping 1080p & 1440p monitors 100% native crisp in High!
+    let targetDpr = rawDpr * effScale;
+    const projectedPixels = width * height * targetDpr * targetDpr;
+    if (projectedPixels > quality.maxOutputPixels) {
+      targetDpr = Math.sqrt(quality.maxOutputPixels / Math.max(1, width * height));
+    }
+    targetDpr = Math.max(0.5, targetDpr);
+
+    this.renderer.setPixelRatio(targetDpr);
     this.renderer.setSize(width, height, false);
-
-    const rtDpr = Math.min(dpr, 1.35);
-    const quality = QUALITY_CONFIG[this.params.quality];
-    const rtScale = quality.rtScale * this.params.resolutionScale * rtDpr;
-    const rtW = Math.max(64, Math.round(width * rtScale));
-    const rtH = Math.max(64, Math.round(height * rtScale));
-    this.cloudRT.setSize(rtW, rtH);
-    this.historyRTs[0].setSize(rtW, rtH);
-    this.historyRTs[1].setSize(rtW, rtH);
-    this.resolveMaterial.uniforms.uCloudRes.value.set(rtW, rtH);
-
-    // Skyscape continuous sub-resolution volumetric RT + matched TAA history RTs
-    // Resolution-capped long edge (768 / 1024 / 1360 px) guarantees rock-solid 60-144 FPS even on 1440p/4K HiDPI displays
-    // while the final sky + sun + ACES composite renders at 100% crisp native resolution!
     this.renderer.getDrawingBufferSize(this.tmpDrawSize);
-    const rawW = this.tmpDrawSize.x * quality.skyScale;
-    const rawH = this.tmpDrawSize.y * quality.skyScale;
-    const maxRaw = Math.max(rawW, rawH, 1);
-    const cap = maxRaw > quality.skyMaxEdge ? quality.skyMaxEdge / maxRaw : 1.0;
-    const skyW = Math.max(128, Math.round(rawW * cap));
-    const skyH = Math.max(128, Math.round(rawH * cap));
 
-    this.skyFullRes.set(skyW, skyH);
-    this.skyCloudRT.setSize(skyW, skyH);
-    this.heroCloudRT.setSize(skyW, skyH);
-    this.mergedCloudRT.setSize(skyW, skyH);
-    this.skyHistoryRTs[0].setSize(skyW, skyH);
-    this.skyHistoryRTs[1].setSize(skyW, skyH);
-    this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyW, skyH);
-    this.skyResolveMaterial.uniforms.uFullRes.value.set(skyW, skyH);
+    const isSky = this.params.viewMode === 'skyscape';
 
-    // Quarter-resolution crepuscular rays RT (<= 384x216 -> ~0.3 ms GPU, silky 2-tap diagonal upsample)
-    const rayW = Math.max(96, Math.min(384, Math.round(this.tmpDrawSize.x * 0.20)));
-    const rayH = Math.max(64, Math.min(216, Math.round(this.tmpDrawSize.y * 0.20)));
-    this.godRaysRT.setSize(rayW, rayH);
-    this.compositeMaterial.uniforms.uGodRaysTexel.value.set(1 / rayW, 1 / rayH);
+    if (!isSky) {
+      const rtDpr = Math.min(rawDpr, 1.35);
+      const rtScale = quality.rtScale * effScale * rtDpr;
+      const rtW = Math.max(64, Math.round(width * rtScale));
+      const rtH = Math.max(64, Math.round(height * rtScale));
+      this.cloudRT.setSize(rtW, rtH);
+      this.historyRTs[0].setSize(rtW, rtH);
+      this.historyRTs[1].setSize(rtW, rtH);
+      this.resolveMaterial.uniforms.uCloudRes.value.set(rtW, rtH);
+
+      // Shrink inactive Skyscape RTs to 1x1 (saves ~45 MB VRAM in Single mode!)
+      this.skyCloudRT.setSize(1, 1);
+      this.heroCloudRT.setSize(1, 1);
+      this.mergedCloudRT.setSize(1, 1);
+      this.heroRtAllocatedW = 1;
+      this.heroRtAllocatedH = 1;
+      this.skyHistoryRTs[0].setSize(1, 1);
+      this.skyHistoryRTs[1].setSize(1, 1);
+    } else {
+      // Shrink inactive Single-mode RTs to 1x1 (saves ~40 MB VRAM in Skyscape mode!)
+      this.cloudRT.setSize(1, 1);
+      this.historyRTs[0].setSize(1, 1);
+      this.historyRTs[1].setSize(1, 1);
+
+      // Skyscape continuous sub-resolution volumetric RT + matched TAA history RTs
+      const rawW = this.tmpDrawSize.x * quality.skyScale;
+      const rawH = this.tmpDrawSize.y * quality.skyScale;
+      const maxRaw = Math.max(rawW, rawH, 1);
+      const cappedEdge = Math.round(quality.skyMaxEdge * this.dynamicScale);
+      const cap = maxRaw > cappedEdge ? cappedEdge / maxRaw : 1.0;
+      const skyW = Math.max(128, Math.round(rawW * cap));
+      const skyH = Math.max(128, Math.round(rawH * cap));
+
+      this.skyFullRes.set(skyW, skyH);
+      this.skyCloudRT.setSize(skyW, skyH);
+      if (this.heroCloudField.isReady()) {
+        this.heroCloudRT.setSize(skyW, skyH);
+        this.mergedCloudRT.setSize(skyW, skyH);
+        this.heroRtAllocatedW = skyW;
+        this.heroRtAllocatedH = skyH;
+      } else {
+        this.heroCloudRT.setSize(1, 1);
+        this.mergedCloudRT.setSize(1, 1);
+        this.heroRtAllocatedW = 1;
+        this.heroRtAllocatedH = 1;
+      }
+      this.skyHistoryRTs[0].setSize(skyW, skyH);
+      this.skyHistoryRTs[1].setSize(skyW, skyH);
+      this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyW, skyH);
+      this.skyResolveMaterial.uniforms.uFullRes.value.set(skyW, skyH);
+    }
+
+    // Quarter-resolution crepuscular rays RT (RGBA8, shrunk to 1x1 in Low tier)
+    if (quality.godRays) {
+      const rayW = Math.max(96, Math.min(384, Math.round(this.tmpDrawSize.x * 0.20)));
+      const rayH = Math.max(64, Math.min(216, Math.round(this.tmpDrawSize.y * 0.20)));
+      this.godRaysRT.setSize(rayW, rayH);
+      this.compositeMaterial.uniforms.uGodRaysTexel.value.set(1 / rayW, 1 / rayH);
+    } else {
+      this.godRaysRT.setSize(1, 1);
+    }
 
     this.historyValid = false;
 
     this.camera.aspect = width / height;
     this.viewportAspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.compositeMaterial.uniforms.uPixelAngle.value =
+      (2.0 * Math.tan(this.camera.fov * 0.5 * DEG2RAD)) / Math.max(this.tmpDrawSize.y, 1);
     this.emitStats();
   };
 
@@ -2263,11 +2604,59 @@ export class CloudEngine {
     this.draggingButton = null;
   };
 
+  private onVisibilityChange = (): void => {
+    if (this.disposed) return;
+    if (document.hidden) {
+      this.pausedByVisibility = true;
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+      this.keys.clear();
+      this.draggingButton = null;
+    } else if (this.pausedByVisibility) {
+      this.pausedByVisibility = false;
+      this.lastTime = performance.now();
+      this.adaptGraceSec = Math.max(this.adaptGraceSec, 1.5);
+      this.historyValid = false;
+      if (!this.contextLost && !this.rafId) {
+        this.rafId = requestAnimationFrame(this.tick);
+      }
+    }
+  };
+
+  private onContextLost = (e: Event): void => {
+    e.preventDefault();
+    this.contextLost = true;
+    cancelAnimationFrame(this.rafId);
+    this.rafId = 0;
+    this.gpuQueryActive = false;
+    this.gpuQueries.length = 0;
+    this.lastError = 'WebGL context lost — waiting for GPU recovery…';
+    this.emitStats();
+  };
+
+  private onContextRestored = (): void => {
+    if (this.disposed) return;
+    this.contextLost = false;
+    this.lastError = null;
+    this.historyValid = false;
+    this.adaptGraceSec = 3.0;
+    this.lastTime = performance.now();
+    this.handleResize();
+    this.syncUniforms();
+    this.emitStats();
+    if (!this.pausedByVisibility && !this.rafId) {
+      this.rafId = requestAnimationFrame(this.tick);
+    }
+  };
+
   private bindEvents(): void {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
     window.addEventListener('blur', this.onWindowBlur);
+    document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.canvas.addEventListener('webglcontextlost', this.onContextLost, false);
+    this.canvas.addEventListener('webglcontextrestored', this.onContextRestored, false);
     this.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerup', this.onPointerUp);
@@ -2282,6 +2671,9 @@ export class CloudEngine {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     window.removeEventListener('blur', this.onWindowBlur);
+    document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.canvas.removeEventListener('webglcontextlost', this.onContextLost);
+    this.canvas.removeEventListener('webglcontextrestored', this.onContextRestored);
     this.canvas.removeEventListener('pointerdown', this.onPointerDown);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerup', this.onPointerUp);

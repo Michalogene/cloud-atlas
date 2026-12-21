@@ -50,6 +50,7 @@ export interface SkyFluidTextureBundle {
     detail: [number, number, number];
     weather: [number, number] | null;
   };
+  vramBytes: number;
   dispose: () => void;
 }
 
@@ -201,7 +202,7 @@ export function decodeSFV4Buffer(bytes: Uint8Array): DecodedSFV4 {
             pred = (planeWork[idx - nx] + planeWork[idx - sliceStride]) >> 1;
           } else {
             pred =
-              ((planeWork[idx - 1] + planeWork[idx - nx] + planeWork[idx - sliceStride]) / 3) | 0;
+              ((planeWork[idx - 1] + planeWork[idx - nx] + planeWork[idx - sliceStride]) * 21846) >> 16;
           }
           const q = (bytes[srcBase + idx] + pred) & 0xff;
           planeWork[idx] = q;
@@ -212,6 +213,143 @@ export function decodeSFV4Buffer(bytes: Uint8Array): DecodedSFV4 {
   }
 
   return { dims: [nx, ny, nz], channels, shifts, rgba };
+}
+
+const SFV4_WORKER_SOURCE = `
+self.onmessage = function (ev) {
+  const bytes = new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+  try {
+    if (bytes.byteLength < 24 || bytes[0] !== 83 || bytes[1] !== 70 || bytes[2] !== 86 || bytes[3] !== 52) {
+      throw new Error('Invalid SFV4 header');
+    }
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    if (view.getUint8(4) !== 1 || view.getUint8(6) !== 4) {
+      throw new Error('Unsupported SFV4 format');
+    }
+    const flags = view.getUint8(5);
+    const nx = view.getUint16(8, true);
+    const ny = view.getUint16(10, true);
+    const nz = view.getUint16(12, true);
+    const shifts = [
+      Math.min(4, view.getUint8(14)),
+      Math.min(4, view.getUint8(15)),
+      Math.min(4, view.getUint8(16)),
+      Math.min(4, view.getUint8(17)),
+    ];
+    const voxelCount = nx * ny * nz;
+    if (bytes.byteLength < 24 + voxelCount * 4) throw new Error('Truncated SFV4');
+    const usePredictor = (flags & 1) !== 0;
+    const rgba = new Uint8Array(new ArrayBuffer(voxelCount * 4));
+    const sliceStride = nx * ny;
+    const planeWork = usePredictor ? new Uint8Array(voxelCount) : null;
+    for (let c = 0; c < 4; c++) {
+      const sh = shifts[c];
+      const maxLevel = (1 << (8 - sh)) - 1;
+      const lut = new Uint8Array(256);
+      for (let q = 0; q < 256; q++) {
+        const cl = q > maxLevel ? maxLevel : q;
+        lut[q] = sh === 0 ? q : Math.min(255, Math.round((cl * 255) / maxLevel));
+      }
+      const srcBase = 24 + c * voxelCount;
+      if (!usePredictor || !planeWork) {
+        for (let i = 0; i < voxelCount; i++) rgba[i * 4 + c] = lut[bytes[srcBase + i]];
+        continue;
+      }
+      for (let z = 0; z < nz; z++) {
+        const zOff = z * sliceStride;
+        for (let y = 0; y < ny; y++) {
+          const yOff = zOff + y * nx;
+          for (let x = 0; x < nx; x++) {
+            const idx = yOff + x;
+            let pred = 0;
+            if (z === 0) {
+              if (y === 0) pred = x > 0 ? planeWork[idx - 1] : 0;
+              else if (x === 0) pred = planeWork[idx - nx];
+              else pred = (planeWork[idx - 1] + planeWork[idx - nx]) >> 1;
+            } else if (y === 0) {
+              if (x === 0) pred = planeWork[idx - sliceStride];
+              else pred = (planeWork[idx - 1] + planeWork[idx - sliceStride]) >> 1;
+            } else if (x === 0) {
+              pred = (planeWork[idx - nx] + planeWork[idx - sliceStride]) >> 1;
+            } else {
+              pred = ((planeWork[idx - 1] + planeWork[idx - nx] + planeWork[idx - sliceStride]) * 21846) >> 16;
+            }
+            const q = (bytes[srcBase + idx] + pred) & 255;
+            planeWork[idx] = q;
+            rgba[idx * 4 + c] = lut[q];
+          }
+        }
+      }
+    }
+    self.postMessage(
+      { ok: true, dims: [nx, ny, nz], channels: 4, shifts, buffer: rgba.buffer },
+      [rgba.buffer]
+    );
+  } catch (err) {
+    self.postMessage({ ok: false, error: err && err.message ? err.message : 'SFV4 decode error' });
+  }
+};
+`;
+
+/** Decodes SFV4 off the main thread via a zero-copy transferable Blob Worker (0 ms main-thread freeze!). */
+function decodeSFV4BufferAsync(bytes: Uint8Array<ArrayBuffer>): Promise<DecodedSFV4> {
+  if (typeof Worker === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined') {
+    return Promise.resolve(decodeSFV4Buffer(bytes));
+  }
+  return new Promise<DecodedSFV4>((resolve) => {
+    let url = '';
+    try {
+      url = URL.createObjectURL(new Blob([SFV4_WORKER_SOURCE], { type: 'application/javascript' }));
+      const worker = new Worker(url);
+      const cleanup = () => {
+        worker.terminate();
+        URL.revokeObjectURL(url);
+      };
+      worker.onmessage = (ev: MessageEvent<{
+        ok: boolean;
+        dims?: [number, number, number];
+        channels?: number;
+        shifts?: [number, number, number, number];
+        buffer?: ArrayBuffer;
+        error?: string;
+      }>) => {
+        cleanup();
+        if (ev.data.ok && ev.data.buffer && ev.data.dims && ev.data.shifts) {
+          resolve({
+            dims: ev.data.dims,
+            channels: ev.data.channels ?? 4,
+            shifts: ev.data.shifts,
+            rgba: new Uint8Array(ev.data.buffer),
+          });
+        } else {
+          resolve(decodeSFV4Buffer(bytes));
+        }
+      };
+      worker.onerror = () => {
+        cleanup();
+        resolve(decodeSFV4Buffer(bytes));
+      };
+      // Transfer a copy if view is sub-array; otherwise transfer buffer directly with zero copy
+      const transferBuf =
+        bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+          ? bytes.buffer
+          : bytes.slice().buffer;
+      worker.postMessage(
+        { buffer: transferBuf, byteOffset: 0, byteLength: transferBuf.byteLength },
+        [transferBuf]
+      );
+    } catch {
+      if (url) URL.revokeObjectURL(url);
+      resolve(decodeSFV4Buffer(bytes));
+    }
+  });
+}
+
+function yieldFrame(): Promise<void> {
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise((r) => requestAnimationFrame(() => r()));
+  }
+  return Promise.resolve();
 }
 
 function makePeriodicRGBA3DTexture(decoded: DecodedSFV4): THREE.Data3DTexture {
@@ -281,20 +419,30 @@ export async function loadSkyFluidTextures(
       fetchAndDecompressBytes(weatherUrl).catch(() => null),
     ]);
 
-    const shapeDecoded = decodeSFV4Buffer(shapeRaw);
-    const detailDecoded = decodeSFV4Buffer(detailRaw);
-    const weatherDecoded = weatherRaw ? decodeSFV4Buffer(weatherRaw) : null;
+    const [shapeDecoded, detailDecoded, weatherDecoded] = await Promise.all([
+      decodeSFV4BufferAsync(shapeRaw),
+      decodeSFV4BufferAsync(detailRaw),
+      weatherRaw ? decodeSFV4BufferAsync(weatherRaw) : Promise.resolve(null),
+    ]);
 
     if (shapeDecoded.dims[2] < 2 || detailDecoded.dims[2] < 2) {
       throw new Error('Expected 3D volumes for shape and detail fluid textures');
     }
 
     const shapeTex = makePeriodicRGBA3DTexture(shapeDecoded);
+    await yieldFrame();
     const detailTex = makePeriodicRGBA3DTexture(detailDecoded);
+    await yieldFrame();
     const weatherBasisTex =
       weatherDecoded && weatherDecoded.dims[2] === 1
         ? makePeriodicRGBA2DTexture(weatherDecoded)
         : null;
+
+    const shapeBytes = shapeDecoded.dims[0] * shapeDecoded.dims[1] * shapeDecoded.dims[2] * 4;
+    const detailBytes = detailDecoded.dims[0] * detailDecoded.dims[1] * detailDecoded.dims[2] * 4;
+    const weatherBytes = weatherDecoded
+      ? Math.round(weatherDecoded.dims[0] * weatherDecoded.dims[1] * 4 * 1.333)
+      : 0;
 
     return {
       shapeTex,
@@ -305,6 +453,7 @@ export async function loadSkyFluidTextures(
         detail: detailDecoded.dims,
         weather: weatherDecoded ? [weatherDecoded.dims[0], weatherDecoded.dims[1]] : null,
       },
+      vramBytes: shapeBytes + detailBytes + weatherBytes,
       dispose: () => {
         shapeTex.dispose();
         detailTex.dispose();

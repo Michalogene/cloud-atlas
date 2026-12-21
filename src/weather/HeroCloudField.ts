@@ -237,6 +237,8 @@ export interface HeroRenderOptions {
   lightningIntensity: number;
   lightningDir: THREE.Vector3;
   dt: number;
+  /** Optional quality cap on simultaneous rendered hero clouds (defaults to 10 compact / 18 desktop) */
+  maxVisible?: number;
   /** Disable per-face hero count cap (used by 360° cubemap .hdr export for 100% seamless face borders) */
   unlimitedVisible?: boolean;
 }
@@ -281,8 +283,13 @@ export class HeroCloudField {
   private readonly tmpRigidMat = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpScaleOne = new THREE.Vector3(1, 1, 1);
+  private readonly tmpVirgaPos = new THREE.Vector3();
   private readonly yAxis = new THREE.Vector3(0, 1, 0);
   private readonly visibleList: HeroInstance[] = [];
+  private preparedFrameId = -1;
+  private preparedGlobalOpacity = 0;
+  private preparedCumulusWeight = 0;
+  private preparedStormWeight = 0;
 
   constructor(
     detailTex: THREE.Data3DTexture,
@@ -409,25 +416,34 @@ export class HeroCloudField {
     this.virgaScene.add(this.virgaMesh);
   }
 
-  /** Starts non-blocking background streaming of the core real Colab Navier-Stokes volumes (~1-2 MB) */
+  /** Starts non-blocking background streaming of the core real Colab Navier-Stokes volumes (~1-2 MB),
+   *  yielding 1 frame between GPU uploads to eliminate boot/streaming micro-freezes. */
   public preloadCore(): Promise<void> {
     if (this.coreLoadingPromise) return this.coreLoadingPromise;
     const specs = this.compact ? MOBILE_HERO_SPECS : CORE_HERO_SPECS;
+    const nextFrame = () =>
+      typeof requestAnimationFrame === 'function'
+        ? new Promise<void>((r) => requestAnimationFrame(() => r()))
+        : Promise.resolve();
 
+    let uploadChain = Promise.resolve();
     this.coreLoadingPromise = Promise.all(
       specs.map(async (spec) => {
         try {
           const data = await fetchAndDecompressUint8(spec.url);
           if (this.disposed) return;
-          const texture = makeR8Texture(data, spec.dims);
-          const loaded: LoadedHeroVolume = {
-            spec,
-            texture,
-            baseFrac: measureBaseFraction(data, spec.dims),
-          };
-          this.loadedMap.set(spec.id, loaded);
-          if (spec.kind === 'congestus') this.congestusPool.push(loaded);
-          else if (spec.kind === 'humilis') this.humilisPool.push(loaded);
+          const baseFrac = measureBaseFraction(data, spec.dims);
+          // Serialize GPU 3D texture creation across separate animation frames (0 frame hitch!)
+          uploadChain = uploadChain.then(async () => {
+            if (this.disposed) return;
+            const texture = makeR8Texture(data, spec.dims);
+            const loaded: LoadedHeroVolume = { spec, texture, baseFrac };
+            this.loadedMap.set(spec.id, loaded);
+            if (spec.kind === 'congestus') this.congestusPool.push(loaded);
+            else if (spec.kind === 'humilis') this.humilisPool.push(loaded);
+            await nextFrame();
+          });
+          await uploadChain;
         } catch {
           // Graceful degradation: procedural Skyscape remains 100% functional if a volume fails
         }
@@ -698,15 +714,22 @@ export class HeroCloudField {
     return this.congestusPool[0] ?? null;
   }
 
+  public getEstimatedVramBytes(): number {
+    let total = 0;
+    for (const v of this.loadedMap.values()) {
+      const [nx, ny, nz] = v.spec.dims;
+      total += nx * ny * nz;
+    }
+    return total;
+  }
+
   /**
-   * Renders all frustum-visible real Colab Navier-Stokes hero clouds back-to-front into the active
-   * Skyscape render target using exact hardware premultiplied-alpha blending.
+   * Frustum-culls & sorts visible Hero clouds BEFORE binding/clearing heroRT so empty frames
+   * (Above 5.45 km, Overcast, Clear sky) skip FBO clear & merge passes completely!
    */
-  public render(
-    renderer: THREE.WebGLRenderer,
-    camera: THREE.PerspectiveCamera,
-    opts: HeroRenderOptions
-  ): number {
+  public prepareFrame(camera: THREE.PerspectiveCamera, opts: HeroRenderOptions): number {
+    this.visibleList.length = 0;
+    this.preparedFrameId = -1;
     if (!this.coreReady || this.instances.length === 0) return 0;
 
     if (this.fadeIn < 1.0) {
@@ -717,14 +740,11 @@ export class HeroCloudField {
     const cov = atm.coverage;
     if (cov <= 0.03) return 0;
 
-    // Cumulus hand off into the thickening deck across 0.55..0.78; storm anvils/feeders stay integrated
-    // (storm regime only) until the deck is solid; everything hands off only at true cruise altitude.
     const cumulusWeight = cumulusCoverageFade(cov);
     const stormWeight = this.activeRegime === 'storm' ? stormCoreCoverageFade(cov) : cumulusWeight;
     const globalOpacity = this.fadeIn * heroAltitudeFade(camera.position.y);
     if (globalOpacity * Math.max(cumulusWeight, stormWeight) <= 0.01) return 0;
 
-    // Update view frustum for tight culling
     this.projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
     this.frustum.setFromProjectionMatrix(this.projScreenMat);
 
@@ -734,20 +754,16 @@ export class HeroCloudField {
     const windX = opts.windOffset.x;
     const windZ = opts.windOffset.y;
 
-    this.visibleList.length = 0;
     for (let i = 0; i < this.instances.length; i++) {
       const inst = this.instances[i];
       if (cov < inst.coverageThreshold) continue;
       if ((inst.stormCore ? stormWeight : cumulusWeight) <= 0.01) continue;
 
-      // Infinite 74 km toroidal wrapping around camera + exact world wind advection (-windOffset matches Skyscape!)
       const wx = wrapCoord(inst.baseX - windX, camX);
       const wz = wrapCoord(inst.baseZ - windZ, camZ);
       const dx = wx - camX;
       const dz = wz - camZ;
       const horizDistSq = dx * dx + dz * dz;
-
-      // Soft outer horizon fade past 22..28 km so clouds dissolve into procedural horizon seamlessly
       if (horizDistSq > 28.5 * 28.5) continue;
 
       const vol = this.resolveVolume(inst);
@@ -758,8 +774,6 @@ export class HeroCloudField {
       const sz = (vol.spec.boxScale[2] * inst.scaleKm) / Math.sqrt(inst.aspectXZ);
       const halfY = sy * 0.5;
 
-      // Seat the MEASURED condensation base of the simulated volume on the same physical LCL plane as the
-      // Skyscape deck (baseAlt), with only +-0.07 km organic scatter -> never hanging below the deck.
       const earthDip = horizDistSq / (2.0 * SKY_PLANET_RADIUS_KM);
       const baseAlt = atm.layerBaseKm || SKY_CLOUD_BASE_KM;
       const visibleBase = baseAlt + inst.altOffsetKm - HERO_BASE_SINK_KM - earthDip;
@@ -780,16 +794,44 @@ export class HeroCloudField {
 
     if (this.visibleList.length === 0) return 0;
 
-    // Exact back-to-front painter's sort, keeping up to 18 closest visible heroes on desktop (prevents mid-field pop-out
-    // as wind advects clouds past the rank cutoff while keeping GPU < 7 ms!). Unlimited during offline 360° HDR export.
     this.visibleList.sort((a, b) => a.distSq - b.distSq);
     if (!opts.unlimitedVisible) {
-      const maxVisible = this.compact ? 10 : 18;
+      const maxVisible = opts.maxVisible ?? (this.compact ? 10 : 18);
       if (this.visibleList.length > maxVisible) {
         this.visibleList.length = maxVisible;
       }
     }
     this.visibleList.reverse();
+
+    this.preparedFrameId = opts.frameIndex;
+    this.preparedGlobalOpacity = globalOpacity;
+    this.preparedCumulusWeight = cumulusWeight;
+    this.preparedStormWeight = stormWeight;
+    return this.visibleList.length;
+  }
+
+  /**
+   * Renders all frustum-visible real Colab Navier-Stokes hero clouds back-to-front into the active
+   * Skyscape render target using exact hardware premultiplied-alpha blending.
+   */
+  public render(
+    renderer: THREE.WebGLRenderer,
+    camera: THREE.PerspectiveCamera,
+    opts: HeroRenderOptions,
+    alreadyPrepared = false
+  ): number {
+    if (!alreadyPrepared) {
+      if (this.prepareFrame(camera, opts) === 0) return 0;
+    } else if (this.visibleList.length === 0) {
+      return 0;
+    }
+
+    const atm = opts.atmosphere;
+    const cov = atm.coverage;
+    const camY = camera.position.y;
+    const cumulusWeight = this.preparedCumulusWeight;
+    const stormWeight = this.preparedStormWeight;
+    const globalOpacity = this.preparedGlobalOpacity;
 
     const u = this.material.uniforms;
     u.uSunDir.value.copy(opts.sunDir);
@@ -871,11 +913,8 @@ export class HeroCloudField {
         const virgaHalfY = Math.min(0.85, inst.boxHalf.y * 0.36);
         const virgaY = anvilBaseY + 0.06 - virgaHalfY;
         const vu = this.virgaMaterial.uniforms;
-        this.tmpRigidMat.compose(
-          new THREE.Vector3(inst.worldPos.x, virgaY, inst.worldPos.z),
-          this.tmpQuat,
-          this.tmpScaleOne
-        );
+        this.tmpVirgaPos.set(inst.worldPos.x, virgaY, inst.worldPos.z);
+        this.tmpRigidMat.compose(this.tmpVirgaPos, this.tmpQuat, this.tmpScaleOne);
         vu.uInvModel.value.copy(this.tmpRigidMat).invert();
         vu.uVolume.value = vol.texture;
         vu.uBoxHalf.value.set(inst.boxHalf.x * 0.88, virgaHalfY, inst.boxHalf.z * 0.88);

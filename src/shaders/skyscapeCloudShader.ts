@@ -1233,14 +1233,16 @@ void main() {
       minAlpha = min(minAlpha, s.a);
       maxAlpha = max(maxAlpha, s.a);
 
-      vec4 dN = textureLod(uCurrentDepth, uvN, 0.0);
-      if (dN.g > 0.015) {
-        float dKm = (dN.r / dN.g) * depthRange;
-        if (dx == 0 && dy == 0) {
-          centerDepth = dKm;
-          centerOpacity = dN.g;
+      if (s.a < 0.985) {
+        vec4 dN = textureLod(uCurrentDepth, uvN, 0.0);
+        if (dN.g > 0.015) {
+          float dKm = (dN.r / dN.g) * depthRange;
+          if (dx == 0 && dy == 0) {
+            centerDepth = dKm;
+            centerOpacity = dN.g;
+          }
+          bestDepth = min(bestDepth, dKm);
         }
-        bestDepth = min(bestDepth, dKm);
       }
     }
   }

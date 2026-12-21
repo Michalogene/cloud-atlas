@@ -75,6 +75,7 @@ export class VolumetricCloudSystem {
   private readonly windDelta = new THREE.Vector2(0.0, 0.0);
   private windDirX = WIND_DIR_X;
   private windDirZ = WIND_DIR_Z;
+  private readonly windDirVec = new THREE.Vector2(WIND_DIR_X, WIND_DIR_Z);
   private activeSeed = -1;
   private readonly lightning = new LightningController();
 
@@ -287,6 +288,7 @@ export class VolumetricCloudSystem {
     u.uSeedRot.value.set(Math.cos(derived.rotAngleRad), Math.sin(derived.rotAngleRad));
     this.windDirX = Math.cos(derived.windAngleRad);
     this.windDirZ = Math.sin(derived.windAngleRad);
+    this.windDirVec.set(this.windDirX, this.windDirZ);
     this.windOffset.set(0, 0);
     this.windDelta.set(0, 0);
     return true;
@@ -480,6 +482,10 @@ export class VolumetricCloudSystem {
     return this.textures.blueNoiseTex;
   }
 
+  public getOceanWaveTexture(): THREE.Texture {
+    return this.textures.oceanWaveTex;
+  }
+
   public getWeatherSeedUniforms(): {
     offset: THREE.Vector2;
     scale: number;
@@ -498,6 +504,18 @@ export class VolumetricCloudSystem {
       intensity: this.material.uniforms.uLightningIntensity.value as number,
       dir: this.material.uniforms.uLightningDir.value as THREE.Vector3,
     };
+  }
+
+  public getWindDir(): THREE.Vector2 {
+    return this.windDirVec;
+  }
+
+  public getEstimatedVramBytes(): number {
+    const s = this.textures.shapeSize;
+    const d = this.textures.detailSize;
+    const procBytes = s * s * s * 4 + d * d * d * 4 + 512 * 512 * 4 + 64 * 64 * 4 + 350000;
+    const fluidBytes = this.fluidBundle ? this.fluidBundle.vramBytes : 0;
+    return procBytes + fluidBytes;
   }
 
   public getWindOffset(): THREE.Vector2 {

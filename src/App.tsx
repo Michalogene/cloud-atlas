@@ -15,6 +15,7 @@ import {
   WEATHER_PRESETS,
   WeatherPresetId,
   WeatherRegime,
+  normalizeQualityPreset,
 } from './types';
 import {
   ALTITUDE_VIEW_PRESETS,
@@ -48,7 +49,8 @@ const PRESET_ORDER: WeatherPresetId[] = ['midday', 'golden', 'overcast', 'storm'
 const REGIME_ORDER: WeatherRegime[] = ['fair', 'broken', 'overcast', 'storm'];
 const ALTITUDE_ORDER: AltitudePresetId[] = ['ground', 'below', 'inside', 'above'];
 const QUALITY_OPTIONS: { id: QualityPreset; label: string }[] = [
-  { id: 'fast', label: 'Fast' },
+  { id: 'low', label: 'Low' },
+  { id: 'medium', label: 'Med' },
   { id: 'high', label: 'High' },
   { id: 'ultra', label: 'Ultra' },
 ];
@@ -136,7 +138,8 @@ function buildInitialState(): {
     detail: recipe.detail,
     detailFreq: 1.0,
     wispyShear: 0.0,
-    quality: isMobile ? 'fast' : 'high',
+    quality: isMobile ? 'medium' : 'high',
+    autoAdapt: true,
     resolutionScale: 1.0,
     cameraMode: 'orbit',
     turntable: !hasUrlParams && initialMode === 'single',
@@ -255,7 +258,7 @@ interface SkyFactoryBridge {
   applyRecipe: (recipe: SkyRecipe) => void;
   setSingleMode: (volumeId?: string, preset?: WeatherPresetId) => void;
   waitForReady: () => Promise<boolean>;
-  setQuality: (q: QualityPreset) => void;
+  setQuality: (q: QualityPreset | 'fast' | 'med') => void;
   setHudVisible: (visible: boolean) => void;
   setSkyTextureSource: (mode: SkyTextureMode) => Promise<SkyTextureStatus>;
   getSkyTextureStatus: () => SkyTextureStatus;
@@ -315,6 +318,9 @@ function App() {
     fps: 60,
     gpuMs: null,
     cpuMs: 0.2,
+    vramMB: 0,
+    effectiveQuality: boot.params.quality,
+    dynamicScale: 1.0,
     resolution: [240, 224, 176],
     renderWidth: 0,
     renderHeight: 0,
@@ -507,8 +513,9 @@ function App() {
             timelapsePlaying: false,
           }));
         },
-        setQuality: (q: QualityPreset) => {
-          setParams((prev) => ({ ...prev, quality: q }));
+        setQuality: (q: QualityPreset | 'fast' | 'med') => {
+          const normalized = normalizeQualityPreset(q);
+          setParams((prev) => ({ ...prev, quality: normalized, autoAdapt: false }));
         },
         setSingleMode: (volumeId?: string, preset?: WeatherPresetId) => {
           stopSweep();
@@ -830,48 +837,50 @@ function App() {
     showToast(`Saved ${file}`);
   };
 
-  // Silent power-user shortcuts: H cinema HUD toggle, R random seed, T spin, S mode, 1/2/3 altitude
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const key = e.key.toLowerCase();
-      if (key === 'h') {
+  // Silent power-user shortcuts: H cinema HUD toggle, R random seed, T spin, S mode, 1-4 altitude
+  const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutHandlerRef.current = (e: KeyboardEvent) => {
+    const tag = (e.target as HTMLElement | null)?.tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const key = e.key.toLowerCase();
+    if (key === 'h') {
+      e.preventDefault();
+      setHudVisible((v) => !v);
+    } else if (key === 'r' && params.viewMode === 'skyscape') {
+      e.preventDefault();
+      handleRandomSeed();
+    } else if (key === 't') {
+      e.preventDefault();
+      setParams((p) => ({
+        ...p,
+        cameraMode: p.turntable ? p.cameraMode : 'orbit',
+        turntable: !p.turntable,
+      }));
+    } else if (key === 's' && params.cameraMode !== 'fly') {
+      e.preventDefault();
+      setViewMode(params.viewMode === 'single' ? 'skyscape' : 'single');
+    } else if (params.viewMode === 'skyscape') {
+      if (key === '1') {
         e.preventDefault();
-        setHudVisible((v) => !v);
-      } else if (key === 'r' && params.viewMode === 'skyscape') {
+        jumpAltitude('ground');
+      } else if (key === '2') {
         e.preventDefault();
-        handleRandomSeed();
-      } else if (key === 't') {
+        jumpAltitude('below');
+      } else if (key === '3') {
         e.preventDefault();
-        setParams((p) => ({
-          ...p,
-          cameraMode: p.turntable ? p.cameraMode : 'orbit',
-          turntable: !p.turntable,
-        }));
-      } else if (key === 's' && params.cameraMode !== 'fly') {
+        jumpAltitude('inside');
+      } else if (key === '4') {
         e.preventDefault();
-        setViewMode(params.viewMode === 'single' ? 'skyscape' : 'single');
-      } else if (params.viewMode === 'skyscape') {
-        if (key === '1') {
-          e.preventDefault();
-          jumpAltitude('ground');
-        } else if (key === '2') {
-          e.preventDefault();
-          jumpAltitude('below');
-        } else if (key === '3') {
-          e.preventDefault();
-          jumpAltitude('inside');
-        } else if (key === '4') {
-          e.preventDefault();
-          jumpAltitude('above');
-        }
+        jumpAltitude('above');
       }
-    };
+    }
+  };
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   const setViewMode = (viewMode: ViewMode) => {
     stopSweep();
@@ -932,10 +941,13 @@ function App() {
     }));
 
   const setQuality = (quality: QualityPreset) =>
-    setParams((prev) => ({ ...prev, quality }));
+    setParams((prev) => ({ ...prev, quality, autoAdapt: false }));
+
+  const toggleAutoAdapt = () =>
+    setParams((prev) => ({ ...prev, autoAdapt: !prev.autoAdapt }));
 
   const setResolutionScale = (resolutionScale: ResolutionScale) =>
-    setParams((prev) => ({ ...prev, resolutionScale }));
+    setParams((prev) => ({ ...prev, resolutionScale, autoAdapt: false }));
 
   return (
     <div className="atlas-root">
@@ -1446,6 +1458,14 @@ function App() {
               <div className="label-row">
                 <span className="field-label">Quality</span>
                 <div className="scale-toggle">
+                  <button
+                    type="button"
+                    className={`mini-btn mono ${params.autoAdapt ? 'is-active' : ''}`}
+                    onClick={toggleAutoAdapt}
+                    title="Auto-adapt resolution/tier only if GPU struggles"
+                  >
+                    Auto
+                  </button>
                   {([0.75, 1.0] as ResolutionScale[]).map((sc) => (
                     <button
                       key={sc}
@@ -1458,17 +1478,20 @@ function App() {
                   ))}
                 </div>
               </div>
-              <div className="seg-row cols-3">
-                {QUALITY_OPTIONS.map((q) => (
-                  <button
-                    key={q.id}
-                    type="button"
-                    className={`seg-btn ${params.quality === q.id ? 'is-active' : ''}`}
-                    onClick={() => setQuality(q.id)}
-                  >
-                    {q.label}
-                  </button>
-                ))}
+              <div className="seg-row cols-4">
+                {QUALITY_OPTIONS.map((q) => {
+                  const activeTier = params.autoAdapt ? stats.effectiveQuality : params.quality;
+                  return (
+                    <button
+                      key={q.id}
+                      type="button"
+                      className={`seg-btn ${activeTier === q.id ? 'is-active' : ''}`}
+                      onClick={() => setQuality(q.id)}
+                    >
+                      {q.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
           </div>

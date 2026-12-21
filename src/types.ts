@@ -2,10 +2,18 @@ import type { AltitudePresetId, TimePresetId, WeatherRegime } from './sky/SkyRec
 
 export type WeatherPresetId = 'midday' | 'golden' | 'overcast' | 'storm';
 export type { AltitudePresetId, TimePresetId, WeatherRegime };
-export type QualityPreset = 'fast' | 'high' | 'ultra';
+export type QualityPreset = 'low' | 'medium' | 'high' | 'ultra';
 export type CameraMode = 'orbit' | 'fly';
 export type ViewMode = 'single' | 'skyscape';
 export type ResolutionScale = 0.75 | 1.0;
+
+export function normalizeQualityPreset(raw: string | undefined | null): QualityPreset {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (v === 'low' || v === 'fast') return 'low';
+  if (v === 'medium' || v === 'med' || v === 'balanced') return 'medium';
+  if (v === 'ultra') return 'ultra';
+  return 'high';
+}
 
 export interface ShaderProfile {
   erosionStrength: number;
@@ -82,6 +90,7 @@ export interface RenderParams {
   detailFreq: number;
   wispyShear: number;
   quality: QualityPreset;
+  autoAdapt: boolean;          // Dynamically adapts resolution/tier ONLY if GPU struggles (<42 fps); false when user locks choice
   resolutionScale: ResolutionScale;
   cameraMode: CameraMode;
   turntable: boolean;
@@ -99,6 +108,9 @@ export interface EngineStats {
   fps: number;
   gpuMs: number | null;
   cpuMs: number;
+  vramMB: number;
+  effectiveQuality: QualityPreset;
+  dynamicScale: number;
   resolution: [number, number, number];
   renderWidth: number;
   renderHeight: number;

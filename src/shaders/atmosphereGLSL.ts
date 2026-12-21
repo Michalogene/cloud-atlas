@@ -350,8 +350,10 @@ vec4 evalHighAltitudeCirrusHDR(
   vec2 hit = atmoIntersectShell(camAlt, rd, CIRRUS_ALT);
   float tHit = (camAlt < CIRRUS_ALT) ? hit.y : hit.x;
   if (tHit <= 0.5 || tHit > 320.0) return vec4(0.0);
-  vec2 hitEarth = atmoIntersectShell(camAlt, rd, 0.0);
-  if (hitEarth.x > 0.0 && hitEarth.x < tHit) return vec4(0.0);
+  if (rd.y < 0.0) {
+    vec2 hitEarth = atmoIntersectShell(camAlt, rd, 0.0);
+    if (hitEarth.x > 0.0 && hitEarth.x < tHit) return vec4(0.0);
+  }
 
   vec3 p = cameraPosition + rd * tHit;
   mat2 sRot = mat2(seedRot.x, -seedRot.y, seedRot.y, seedRot.x);
@@ -402,12 +404,42 @@ vec4 evalHighAltitudeCirrusHDR(
   return vec4(max(finalCol, vec3(0.0)), clamp(alpha, 0.0, 0.68));
 }
 
-// Smooth 360-deg periodic alpine mountain ridge profile (fast 2-octave fbm -> smooth peaks, zero blocky Voronoi cliffs!)
-float evalRidgeHeightSmooth(vec2 hDir, float freq, vec2 shift) {
-  vec2 p = hDir * freq + shift;
-  float n1 = fbm2Fast(p);
-  float n2 = fbm2Fast(p * 2.45 + vec2(4.7, -3.1));
-  float ridge = 1.0 - abs(n1 * 2.0 - 1.0);
-  return clamp(ridge * ridge * 0.56 + n2 * 0.44, 0.0, 1.0);
+// Lightweight analytical sky dome reflection for ocean Fresnel (0 extra Chapman/Ozone inlines -> instant FXC compile!)
+vec3 evalOceanSkyReflectionHDR(
+  vec3 reflDir,
+  vec3 sunDir,
+  vec3 sunTrans,
+  vec3 skyAmb,
+  float overcast,
+  float storminess
+) {
+  float y = max(reflDir.y, 0.008);
+  float sunY = sunDir.y;
+  float dayLift = smoothstep(-0.08, 0.24, sunY);
+  float goldenW = smoothstep(-0.04, 0.14, sunY) * (1.0 - smoothstep(0.18, 0.40, sunY));
+  float duskW = smoothstep(-0.08, 0.01, sunY) * (1.0 - smoothstep(0.03, 0.12, sunY));
+  float weatherCover = clamp(overcast * 0.85 + storminess * 0.65, 0.0, 0.94);
+
+  // Rich cobalt/azure zenith -> crisp luminous cool-blue horizon (never uniform sandy beige across 360 deg!)
+  vec3 zenith = mix(vec3(0.010, 0.026, 0.085), vec3(0.058, 0.195, 0.56), dayLift);
+  zenith = mix(zenith, vec3(0.035, 0.105, 0.34), goldenW * 0.55);
+  zenith = mix(zenith, skyAmb * mix(1.02, 0.68, storminess), weatherCover);
+
+  vec3 horizBase = mix(vec3(0.038, 0.062, 0.145), vec3(0.36, 0.54, 0.78), dayLift);
+  horizBase = mix(horizBase, vec3(0.44, 0.50, 0.62), goldenW * 0.45);
+  horizBase = mix(horizBase, vec3(0.36, 0.24, 0.20), duskW * 0.62);
+  horizBase = mix(horizBase, skyAmb * mix(1.38, 0.96, storminess), weatherCover);
+
+  float horizCurve = pow(1.0 - clamp(y, 0.0, 1.0), mix(4.6, 2.4, overcast));
+  vec3 sky = mix(zenith, horizBase, horizCurve);
+
+  // Directional Mie warm golden/amber glow strictly toward the sun azimuth (matches physical sky dome!)
+  float cosSun = max(dot(reflDir, sunDir), 0.0);
+  float sunVis = (1.0 - overcast * 0.86) * (1.0 - storminess * 0.58) * smoothstep(-0.06, 0.03, sunY);
+  float mieGlow = pow(cosSun, 3.2) * (0.34 + 0.55 * (goldenW + duskW)) + pow(cosSun, 22.0) * 0.65;
+  vec3 warmTint = mix(sunTrans * vec3(2.1, 1.9, 1.7), vec3(1.48, 0.56, 0.18), clamp(goldenW * 0.45 + duskW * 0.85, 0.0, 1.0));
+  sky += warmTint * mieGlow * exp(-y * 3.6) * sunVis;
+
+  return max(sky, vec3(0.0));
 }
 `;
