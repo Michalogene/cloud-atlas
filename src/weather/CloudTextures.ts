@@ -292,10 +292,17 @@ void main() {
   vec2 fractusCell = voronoi2D(fract(uv + sA + fineWarp * 0.06 + vec2(0.57, 0.13)), 15.0);
   float fractus = smoothstep(0.55, 0.95, clamp(1.0 - fractusCell.x * 1.45, 0.0, 1.0)) * smoothstep(0.45, 0.85, fractusCell.y) * 0.28;
 
+  // Closed-cell stratocumulus lattice (~1.6 km cells): ties coverage to the same billow cells that raise
+  // domes in B, so merging decks form organized cellular billows instead of a uniform slab
+  vec2 scCell = voronoi2D(fract(uv + sB + warp * 0.08 + fineWarp * 0.03 + vec2(0.66, 0.42)), 23.0);
+  float scBillow = pow(clamp(1.0 - scCell.x * 1.30, 0.0, 1.0), 0.70);
+
   float wCell = clamp(uCellMix, 0.20, 0.56);
   float wMacro = (1.0 - wCell) * 0.62;
   float wMed = (1.0 - wCell) * 0.38;
   float coverageField = covMacro * wMacro + covMed * wMed + cellBillow * wCell + fractus;
+  // Zero-mean cellular modulation (keeps the coverage-slider calibration intact)
+  coverageField += (scBillow - 0.5) * 0.07;
   coverageField = remap(coverageField, 0.20, 0.76, 0.0, 1.0);
 
   // G: Volumetric Holes / Breaks Carve Field
@@ -310,15 +317,23 @@ void main() {
   float edgePerturb = (perlinFbm2D(fract(uv + sA + vec2(0.19, 0.77)), 12.0) - 0.5) * 0.28;
   float holeField = clamp(min(largeHole, medHole * 1.04) + edgePerturb, 0.0, 1.0);
 
-  // B: Cloud Top Height / Relief (dramatic towering cathedral peaks + undulatus stratocumulus rolls!)
+  // B: Multi-scale Cloud Top Relief (sea-of-clouds seen from above):
+  //   macro swells (~7 km) + cathedral domes (~3.7 km) + stratocumulus billow domes (~1.6 km, shared with R)
+  //   + ridged convergence lines (crests & deep shaded valleys) + subtle undulatus rolls
   vec2 hUv = fract(uv + sC + warp * 0.09 + vec2(0.61, 0.23));
   float hMacro = perlinFbm2D(hUv, 5.0);
   vec2 hCell = voronoi2D(fract(uv + sA + warp * 0.07 + vec2(0.28, 0.54)), 10.0);
   float hDome = pow(clamp(1.0 - hCell.x * 1.12, 0.0, 1.0), 0.85);
+  float ridgeN = perlinFbm2D(fract(uv + sB + warp * 0.12 + vec2(0.09, 0.71)), 7.0);
+  float ridge = 1.0 - abs(ridgeN * 2.0 - 1.0);
+  ridge = ridge * ridge;
   // Subtle atmospheric wave rolls (undulatus) add rich 3D undulation to overcast ceilings!
   float undulatus = sin((uv.x * 18.0 + uv.y * 7.0 + warp.x * 4.5) * 6.2831853 * 0.5) * 0.5 + 0.5;
-  float heightField = hMacro * 0.44 + hDome * 0.46 + undulatus * 0.10;
-  heightField = remap(heightField, 0.18, 0.78, 0.0, 1.0);
+  float heightField =
+    hMacro * 0.30 + hDome * 0.32 + scBillow * 0.18 + ridge * 0.14 + undulatus * 0.06;
+  heightField = remap(heightField, 0.16, 0.80, 0.0, 1.0);
+  // Gentle S-curve: more decisive tall domes vs deep valleys without clipping the range
+  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.55 + heightField * 0.45;
 
   // A: Local Cloud Type / Moisture modulation
   float typeField = perlinFbm2D(fract(uv + sB + vec2(0.83, 0.11)), 3.0);

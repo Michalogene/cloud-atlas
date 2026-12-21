@@ -396,16 +396,8 @@ float sampleRidgeProfile(vec2 hDir, float freq, vec2 seedShift) {
   return clamp(ridge * 0.62 + n2 * 0.38, 0.0, 1.0);
 }
 
-// Physical sun-projected cloud shadow sampled directly from uWeatherTex + uWindOffset + uSunDir.
-// Matches skyscapeCloudShader.ts weather advection & seed transform 1:1 so ground shadows glide in sync with clouds!
-float sampleWeatherCloudShadow(vec2 worldXZ) {
-  if (uCoverage <= 0.008) return 1.0;
-
-  // Project ground point upward along sun direction to cloud deck mid-base altitude (km)
-  float shadowAlt = uLayerBase + uLayerThickness * 0.26;
-  float sunYClamped = max(uSunDir.y, 0.14);
-  vec2 cloudXZ = worldXZ + uSunDir.xz * (shadowAlt / sunYClamped);
-
+// Local weather-map cloud cover (0..1) at a cloud-deck XZ position (km), matched to skyscapeCloudShader.ts
+float sampleWeatherCloudCover(vec2 cloudXZ) {
   // Exact same seed transform & wind advection as skyscapeCloudShader.ts
   mat2 sRot = mat2(uSeedRot.x, -uSeedRot.y, uSeedRot.y, uSeedRot.x);
   vec2 wp = sRot * (cloudXZ + uWindOffset + uSeedWeatherOffset) * uSeedWeatherScale;
@@ -441,7 +433,20 @@ float sampleWeatherCloudShadow(vec2 worldXZ) {
     ? smoothstep(holeRadius - 0.05, holeRadius + 0.12, holeField + (wCell.r - 0.5) * 0.12)
     : 1.0;
 
-  float cloudCover = clamp(deckCov * holeMask, 0.0, 1.0);
+  return clamp(deckCov * holeMask, 0.0, 1.0);
+}
+
+// Physical sun-projected cloud shadow sampled directly from uWeatherTex + uWindOffset + uSunDir.
+// Matches skyscapeCloudShader.ts weather advection & seed transform 1:1 so ground shadows glide in sync with clouds!
+float sampleWeatherCloudShadow(vec2 worldXZ) {
+  if (uCoverage <= 0.008) return 1.0;
+
+  // Project ground point upward along sun direction to cloud deck mid-base altitude (km)
+  float shadowAlt = uLayerBase + uLayerThickness * 0.26;
+  float sunYClamped = max(uSunDir.y, 0.14);
+  vec2 cloudXZ = worldXZ + uSunDir.xz * (shadowAlt / sunYClamped);
+
+  float cloudCover = sampleWeatherCloudCover(cloudXZ);
   // Crisp sunlit clearings (1.16) vs cool deep atmospheric cloud shadows (0.24..0.40)
   float shadowMin = mix(0.24, 0.40, uOvercast);
   return mix(1.16, shadowMin, smoothstep(0.14, 0.76, cloudCover));
@@ -636,19 +641,25 @@ vec3 computeCrepuscularRaysHDR(vec3 rd, float groundAlpha) {
   return rayTint * (shaft * phase * strength);
 }
 
-// Subtle enveloping atmospheric mist veil when flying directly inside cloud density (Inside viewpoint)
-// Lightweight & zero extra texture fetches; applied before crepuscular rays so sunbeams cut through the mist!
+// Near-plane mist veil when the camera is genuinely immersed in cloud (Inside viewpoint).
+// Gated by a LOCAL density check (weather-map cover at the camera column, 3 cheap 2D taps) so gaps,
+// holes & clear air are never fogged; its strength follows the per-pixel near-field extinction
+// (1 - T, already depth-merged with Hero volumes), so it thickens smoothly into full immersion with
+// no fixed cap that would let distant silhouettes leak, and clear lines of sight stay crisp.
 vec4 computeInsideCloudVeilHDR(vec3 rd, float transmittance) {
   float camAlt = cameraPosition.y;
   float topAlt = uLayerBase + uLayerThickness;
   float layerBand =
-    smoothstep(uLayerBase - 0.30, uLayerBase + 0.42, camAlt) *
-    smoothstep(topAlt + 0.30, topAlt - 0.55, camAlt);
+    smoothstep(uLayerBase - 0.12, uLayerBase + 0.30, camAlt) *
+    (1.0 - smoothstep(topAlt - 0.65, topAlt + 0.15, camAlt));
   if (layerBand <= 0.002) return vec4(0.0);
 
-  float surroundCloud = 1.0 - transmittance;
-  float covFactor = smoothstep(0.08, 0.55, uCoverage) * (1.0 - uBreaks * 0.22);
-  float veilAlpha = clamp((0.05 + 0.24 * surroundCloud) * layerBand * covFactor, 0.0, 0.30);
+  float localCover = sampleWeatherCloudCover(cameraPosition.xz);
+  float immersion = layerBand * smoothstep(0.30, 0.85, localCover) * smoothstep(0.08, 0.40, uCoverage);
+  if (immersion <= 0.002) return vec4(0.0);
+
+  float surroundCloud = clamp(1.0 - transmittance, 0.0, 1.0);
+  float veilAlpha = clamp(immersion * smoothstep(0.05, 0.92, surroundCloud) * 0.72, 0.0, 0.72);
 
   float sunY = uSunDir.y;
   float sunsetFactor = clamp(1.0 - smoothstep(-0.04, 0.24, sunY), 0.0, 1.0);

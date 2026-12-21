@@ -98,6 +98,8 @@ const STORM_ANVIL_SPEC: HeroVolumeSpec = {
 interface LoadedHeroVolume {
   spec: HeroVolumeSpec;
   texture: THREE.Data3DTexture;
+  /** Measured normalized height (0..1 of box Y) of the simulated cloud's condensation base */
+  baseFrac: number;
 }
 
 interface HeroInstance {
@@ -112,7 +114,8 @@ interface HeroInstance {
   aspectY: number;       // subtle height variation (0.88..1.14)
   detailOffset: THREE.Vector3;
   densityMul: number;
-  coverageThreshold: number; // 0..0.95 — cloud appears when uCoverage >= threshold
+  coverageThreshold: number; // 0..0.52 — cloud appears when uCoverage >= threshold
+  stormCore: boolean;        // storm anvil / feeder tower: stays integrated into the storm deck at high coverage
   // Dynamic per-frame cached transform/culling values
   worldPos: THREE.Vector3;
   boxHalf: THREE.Vector3;
@@ -159,6 +162,32 @@ function makeR8Texture(data: Uint8Array<ArrayBuffer>, dims: [number, number, num
   return tex;
 }
 
+/**
+ * Scans a simulated density volume bottom-up (y = 0 is the cloud base side) and returns the normalized
+ * height of its first well-populated slice, so the visible condensation base can be seated exactly on
+ * the atmospheric LCL (`layerBaseKm`) instead of guessing a box offset. One-time cost at load.
+ */
+function measureBaseFraction(data: Uint8Array, dims: [number, number, number]): number {
+  const [nx, ny, nz] = dims;
+  if (data.length < nx * ny * nz || ny < 2) return 0.0;
+  const sliceArea = nx * nz;
+  const minCount = Math.max(4, Math.round(sliceArea * 0.0025));
+  const threshold = 24;
+  for (let y = 0; y < ny; y++) {
+    let count = 0;
+    for (let z = 0; z < nz && count < minCount; z++) {
+      const rowBase = (z * ny + y) * nx;
+      for (let x = 0; x < nx; x++) {
+        if (data[rowBase + x] > threshold && ++count >= minCount) break;
+      }
+    }
+    if (count >= minCount) {
+      return Math.min(0.45, Math.max(0.0, y / (ny - 1)));
+    }
+  }
+  return 0.0;
+}
+
 function wrapCoord(v: number, center: number): number {
   let d = v - center;
   d = ((((d + WRAP_HALF_KM) % WRAP_SPAN_KM) + WRAP_SPAN_KM) % WRAP_SPAN_KM) - WRAP_HALF_KM;
@@ -169,6 +198,27 @@ function smoothstep(e0: number, e1: number, x: number): number {
   const t = Math.max(0, Math.min(1, (x - e0) / Math.max(e1 - e0, 1e-5)));
   return t * t * (3 - 2 * t);
 }
+
+/**
+ * Hero cumulus hand-off into the thickening Skyscape deck: fully present below 55% coverage, gone by 78%,
+ * so 80-100% coverage is ONE continuous procedural overcast / sea of clouds with zero floating sub-clouds.
+ */
+function cumulusCoverageFade(cov: number): number {
+  return 1.0 - smoothstep(0.55, 0.78, cov);
+}
+
+/** Storm anvils & feeder towers stay rooted in the storm deck until it is virtually solid */
+function stormCoreCoverageFade(cov: number): number {
+  return 1.0 - smoothstep(0.94, 1.0, cov);
+}
+
+/** Hero towers stay visible from above the deck (dramatic relief) and only hand off at true cruise altitude */
+function heroAltitudeFade(camAltKm: number): number {
+  return 1.0 - smoothstep(6.0, 8.0, camAltKm);
+}
+
+/** Small organic LCL base scatter (km); never hangs below the deck by more than this */
+const HERO_BASE_SINK_KM = 0.03;
 
 export interface HeroRenderOptions {
   atmosphere: DynamicAtmosphereState;
@@ -344,7 +394,11 @@ export class HeroCloudField {
           const data = await fetchAndDecompressUint8(spec.url);
           if (this.disposed) return;
           const texture = makeR8Texture(data, spec.dims);
-          const loaded: LoadedHeroVolume = { spec, texture };
+          const loaded: LoadedHeroVolume = {
+            spec,
+            texture,
+            baseFrac: measureBaseFraction(data, spec.dims),
+          };
           this.loadedMap.set(spec.id, loaded);
           if (spec.kind === 'congestus') this.congestusPool.push(loaded);
           else if (spec.kind === 'humilis') this.humilisPool.push(loaded);
@@ -369,7 +423,11 @@ export class HeroCloudField {
         const data = await fetchAndDecompressUint8(STORM_ANVIL_SPEC.url);
         if (this.disposed) return;
         const texture = makeR8Texture(data, STORM_ANVIL_SPEC.dims);
-        this.anvilVol = { spec: STORM_ANVIL_SPEC, texture };
+        this.anvilVol = {
+          spec: STORM_ANVIL_SPEC,
+          texture,
+          baseFrac: measureBaseFraction(data, STORM_ANVIL_SPEC.dims),
+        };
         this.loadedMap.set(STORM_ANVIL_SPEC.id, this.anvilVol);
       } catch {
         // Ignore gracefully
@@ -428,7 +486,8 @@ export class HeroCloudField {
       scaleKm: number,
       coverageThreshold: number,
       densityMul: number,
-      overlapAllowance = 0.86
+      overlapAllowance = 0.86,
+      stormCore = false
     ): boolean => {
       const refBox =
         kind === 'anvil'
@@ -464,6 +523,7 @@ export class HeroCloudField {
         detailOffset: new THREE.Vector3(rng() * 14.0, rng() * 14.0, rng() * 14.0),
         densityMul,
         coverageThreshold,
+        stormCore,
         worldPos: new THREE.Vector3(),
         boxHalf: new THREE.Vector3(halfX, halfY, halfZ),
         boundingRadius: Math.hypot(halfX, halfY, halfZ),
@@ -484,7 +544,7 @@ export class HeroCloudField {
     const heroScale1 = heroKind1 === 'anvil' ? 2.55 + rng() * 0.35 : 2.15 + rng() * 0.42;
     const h1x = Math.cos(heroAngle1) * heroDist1;
     const h1z = Math.sin(heroAngle1) * heroDist1;
-    tryAdd(heroKind1, h1x, h1z, heroScale1, 0.05, 1.04, 0.80);
+    tryAdd(heroKind1, h1x, h1z, heroScale1, 0.05, 1.04, 0.80, regime === 'storm');
 
     // Shoulder cloud nestled naturally next to Hero Cathedral A (forms an authentic multi-cell cloud bank!)
     const shoulderAngle = heroAngle1 + primarySide * (0.28 + rng() * 0.14);
@@ -559,11 +619,11 @@ export class HeroCloudField {
       for (let sf = 0; sf < 3; sf++) {
         const fa = heroAngle1 + (sf - 1) * 0.38 + (rng() - 0.5) * 0.14;
         const fd = heroDist1 + 3.5 + rng() * 5.0;
-        tryAdd('congestus', Math.cos(fa) * fd, Math.sin(fa) * fd, 2.0 + rng() * 0.6, 0.20, 1.12, 0.76);
+        tryAdd('congestus', Math.cos(fa) * fd, Math.sin(fa) * fd, 2.0 + rng() * 0.6, 0.20, 1.12, 0.76, true);
       }
       const a2 = -Math.PI * 0.5 - primarySide * (0.48 + rng() * 0.45);
       const d2 = 17.5 + rng() * 5.5;
-      tryAdd('anvil', Math.cos(a2) * d2, Math.sin(a2) * d2, 2.65 + rng() * 0.45, 0.28, 1.14, 0.80);
+      tryAdd('anvil', Math.cos(a2) * d2, Math.sin(a2) * d2, 2.65 + rng() * 0.45, 0.28, 1.14, 0.80, true);
     }
 
     // 2. Populate full 360° surrounding skyscape (near, mid, and outer transition ring up to 26 km)
@@ -580,7 +640,8 @@ export class HeroCloudField {
       const kind = isCongestus ? 'congestus' : 'humilis';
       const scaleKm = isCongestus ? 1.75 + rng() * 0.95 : 1.45 + rng() * 0.85;
       const orderFrac = placed.length / maxCount;
-      const covThresh = 0.08 + orderFrac * 0.62;
+      // Compressed into 0.08..0.52 so every cumulus has fully grown in before the 0.55..0.78 deck hand-off
+      const covThresh = 0.08 + orderFrac * 0.44;
       tryAdd(kind, x, z, scaleKm, covThresh, 0.92 + rng() * 0.18, 0.82);
     }
 
@@ -588,15 +649,16 @@ export class HeroCloudField {
   }
 
   /**
-   * Computes current foreground clear radius (km) that procedural Skyscape yields to Hero Fluid Clouds.
-   * Compact 13.5 km radius lets distant procedural clouds weave organically right behind midground Hero clouds!
+   * Hero hand-off radius (km) for the procedural Skyscape. The shader only softly THINS coverage inside the
+   * annulus where hero cumulus live (never the zenith column), scaled by this radius / 11 km. It is tied to
+   * actual hero occupancy: zero when the field is not streamed, at very low coverage (few heroes), once the
+   * cumulus have handed off to the deck (>= 78%), and at cruise altitude.
    */
   public getActiveClearRadiusKm(coverage: number, camAltKm: number): number {
     if (!this.coreReady || this.fadeIn < 0.05) return 0.0;
-    const overcastFade = 1.0 - smoothstep(0.84, 0.95, coverage);
-    const highAltFade = 1.0 - smoothstep(4.5, 5.6, camAltKm);
-    const weight = this.fadeIn * overcastFade * highAltFade;
-    return 13.5 * weight;
+    const occupancy = smoothstep(0.04, 0.30, coverage) * cumulusCoverageFade(coverage);
+    const weight = this.fadeIn * occupancy * heroAltitudeFade(camAltKm);
+    return weight > 0.02 ? 11.0 * weight : 0.0;
   }
 
   private resolveVolume(inst: HeroInstance): LoadedHeroVolume | null {
@@ -629,11 +691,12 @@ export class HeroCloudField {
     const cov = atm.coverage;
     if (cov <= 0.03) return 0;
 
-    // Smooth crossfade out into continuous procedural ceiling in solid Overcast (86-96%) or high cruise (>4.6 km)
-    const overcastWeight = 1.0 - smoothstep(0.85, 0.95, cov);
-    const highAltWeight = 1.0 - smoothstep(4.55, 5.55, camera.position.y);
-    const globalOpacity = this.fadeIn * overcastWeight * highAltWeight;
-    if (globalOpacity <= 0.01) return 0;
+    // Cumulus hand off into the thickening deck across 0.55..0.78; storm anvils/feeders stay integrated
+    // (storm regime only) until the deck is solid; everything hands off only at true cruise altitude.
+    const cumulusWeight = cumulusCoverageFade(cov);
+    const stormWeight = this.activeRegime === 'storm' ? stormCoreCoverageFade(cov) : cumulusWeight;
+    const globalOpacity = this.fadeIn * heroAltitudeFade(camera.position.y);
+    if (globalOpacity * Math.max(cumulusWeight, stormWeight) <= 0.01) return 0;
 
     // Update view frustum for tight culling
     this.projScreenMat.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -649,6 +712,7 @@ export class HeroCloudField {
     for (let i = 0; i < this.instances.length; i++) {
       const inst = this.instances[i];
       if (cov < inst.coverageThreshold) continue;
+      if ((inst.stormCore ? stormWeight : cumulusWeight) <= 0.01) continue;
 
       // Infinite 74 km toroidal wrapping around camera + exact world wind advection (-windOffset matches Skyscape!)
       const wx = wrapCoord(inst.baseX - windX, camX);
@@ -668,10 +732,12 @@ export class HeroCloudField {
       const sz = (vol.spec.boxScale[2] * inst.scaleKm) / Math.sqrt(inst.aspectXZ);
       const halfY = sy * 0.5;
 
-      // Ground flat LCL cloud base cleanly on exact atmospheric layerBaseKm (aligned 1:1 with distant deck!)
+      // Seat the MEASURED condensation base of the simulated volume on the same physical LCL plane as the
+      // Skyscape deck (baseAlt), with only +-0.07 km organic scatter -> never hanging below the deck.
       const earthDip = horizDistSq / (2.0 * SKY_PLANET_RADIUS_KM);
       const baseAlt = atm.layerBaseKm || SKY_CLOUD_BASE_KM;
-      const wy = baseAlt + halfY * 0.56 + inst.altOffsetKm - earthDip;
+      const visibleBase = baseAlt + inst.altOffsetKm - HERO_BASE_SINK_KM - earthDip;
+      const wy = visibleBase - vol.baseFrac * sy + halfY;
 
       inst.worldPos.set(wx, wy, wz);
       inst.boxHalf.set(sx * 0.5, halfY, sz * 0.5);
@@ -721,7 +787,8 @@ export class HeroCloudField {
       const dist = Math.sqrt(inst.distSq);
       const distFade = 1.0 - smoothstep(20.0, 28.0, dist);
       const covFade = smoothstep(inst.coverageThreshold, inst.coverageThreshold + 0.14, cov);
-      const opacityScale = globalOpacity * distFade * covFade;
+      const regimeFade = inst.stormCore ? stormWeight : cumulusWeight;
+      const opacityScale = globalOpacity * distFade * covFade * regimeFade;
       if (opacityScale <= 0.01) continue;
 
       // Rigid world-space transform (translation + Y-rotation ONLY -> exact world km preserved in uInvModel!)
@@ -752,8 +819,10 @@ export class HeroCloudField {
 
       // For Storm Cumulonimbus Anvils, render subtle rain curtains (virga) hanging directly beneath the dark base
       if (inst.specKind === 'anvil' && atm.storminess > 0.35) {
+        // Rain curtain hangs from the anvil's real (LCL-seated) base, tucked 60 m up into it
         const virgaHalfY = Math.min(0.85, inst.boxHalf.y * 0.36);
-        const virgaY = inst.worldPos.y - inst.boxHalf.y * 0.72 - virgaHalfY * 0.65;
+        const anvilBaseY = inst.worldPos.y - inst.boxHalf.y + vol.baseFrac * inst.boxHalf.y * 2.0;
+        const virgaY = anvilBaseY + 0.06 - virgaHalfY;
         const vu = this.virgaMaterial.uniforms;
         this.tmpRigidMat.compose(
           new THREE.Vector3(inst.worldPos.x, virgaY, inst.worldPos.z),

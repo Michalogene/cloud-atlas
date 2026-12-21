@@ -9,7 +9,10 @@ import {
   GODRAYS_FRAGMENT_SHADER,
   RESOLVE_FRAGMENT_SHADER,
 } from '../shaders/cloudShader';
-import { SKYSCAPE_RESOLVE_FRAGMENT_SHADER } from '../shaders/skyscapeCloudShader';
+import {
+  SKYSCAPE_HERO_MERGE_FRAGMENT_SHADER,
+  SKYSCAPE_RESOLVE_FRAGMENT_SHADER,
+} from '../shaders/skyscapeCloudShader';
 import {
   AltitudePresetId,
   CameraMode,
@@ -27,7 +30,7 @@ import {
   SKYSCAPE_DEPTH_RANGE_KM,
   VolumetricCloudSystem,
 } from '../weather/VolumetricCloudSystem';
-import { HeroCloudField } from '../weather/HeroCloudField';
+import { HeroCloudField, type HeroRenderOptions } from '../weather/HeroCloudField';
 import {
   ALTITUDE_VIEW_PRESETS,
   DynamicAtmosphereState,
@@ -139,6 +142,12 @@ export class CloudEngine {
   private readonly cloudRT: THREE.WebGLRenderTarget;
   private readonly historyRTs: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   private readonly skyCloudRT: THREE.WebGLRenderTarget;
+  // Dedicated Hero fluid-cloud MRT + depth-aware merged MRT (separate FBOs -> zero read/write feedback loops)
+  private readonly heroCloudRT: THREE.WebGLRenderTarget;
+  private readonly mergedCloudRT: THREE.WebGLRenderTarget;
+  private readonly heroMergeScene: THREE.Scene;
+  private readonly heroMergeMaterial: THREE.ShaderMaterial;
+  private readonly heroMergeMesh: THREE.Mesh;
   private readonly skyHistoryRTs: [THREE.WebGLRenderTarget, THREE.WebGLRenderTarget];
   private readonly godRaysRT: THREE.WebGLRenderTarget;
   private readonly skyFullRes = new THREE.Vector2(128, 128);
@@ -363,6 +372,23 @@ export class CloudEngine {
     });
     this.skyCloudRT.textures[1].minFilter = THREE.NearestFilter;
     this.skyCloudRT.textures[1].magFilter = THREE.NearestFilter;
+    const makeSkyMrt = () => {
+      const rt = new THREE.WebGLRenderTarget(64, 64, {
+        count: 2,
+        format: THREE.RGBAFormat,
+        type: rtType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+        generateMipmaps: false,
+      });
+      rt.textures[1].minFilter = THREE.NearestFilter;
+      rt.textures[1].magFilter = THREE.NearestFilter;
+      return rt;
+    };
+    this.heroCloudRT = makeSkyMrt();
+    this.mergedCloudRT = makeSkyMrt();
     this.skyHistoryRTs = [
       new THREE.WebGLRenderTarget(128, 128, historyOpts),
       new THREE.WebGLRenderTarget(128, 128, historyOpts),
@@ -482,6 +508,28 @@ export class CloudEngine {
     this.skyResolveMesh.frustumCulled = false;
     this.skyResolveScene.add(this.skyResolveMesh);
 
+    // Pass 1C: depth-aware Skyscape <-> Hero merge (reads skyCloudRT + heroCloudRT, writes mergedCloudRT)
+    this.heroMergeScene = new THREE.Scene();
+    this.heroMergeMaterial = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: FULLSCREEN_VERTEX_SHADER,
+      fragmentShader: SKYSCAPE_HERO_MERGE_FRAGMENT_SHADER,
+      depthTest: false,
+      depthWrite: false,
+      transparent: false,
+      blending: THREE.NoBlending,
+      uniforms: {
+        uSkyCloud: { value: this.skyCloudRT.textures[0] },
+        uSkyDepth: { value: this.skyCloudRT.textures[1] },
+        uHeroCloud: { value: this.heroCloudRT.textures[0] },
+        uHeroDepth: { value: this.heroCloudRT.textures[1] },
+        uDepthRange: { value: SKYSCAPE_DEPTH_RANGE_KM },
+      },
+    });
+    this.heroMergeMesh = new THREE.Mesh(makeFullscreenTri(), this.heroMergeMaterial);
+    this.heroMergeMesh.frustumCulled = false;
+    this.heroMergeScene.add(this.heroMergeMesh);
+
     this.godRaysMaterial = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: FULLSCREEN_VERTEX_SHADER,
@@ -560,6 +608,38 @@ export class CloudEngine {
 
     this.lastTime = performance.now();
     this.rafId = requestAnimationFrame(this.tick);
+  }
+
+  /**
+   * Pass 1B + 1C (Skyscape): renders the Hero fluid field into its OWN MRT (never on top of the
+   * Skyscape FBO), then depth-sorts both premultiplied layers into `mergeRT`. Every pass reads and
+   * writes distinct framebuffers, so there is no WebGL2 feedback loop. Returns the [color, depth]
+   * textures the next pass must consume (the untouched Skyscape MRT when no hero volume was drawn).
+   */
+  private renderHeroAndMerge(
+    camera: THREE.PerspectiveCamera,
+    skyRT: THREE.WebGLRenderTarget,
+    heroRT: THREE.WebGLRenderTarget,
+    mergeRT: THREE.WebGLRenderTarget,
+    opts: HeroRenderOptions
+  ): [THREE.Texture, THREE.Texture] {
+    const skyOnly: [THREE.Texture, THREE.Texture] = [skyRT.textures[0], skyRT.textures[1]];
+    if (!this.heroCloudField.isReady()) return skyOnly;
+
+    this.renderer.setRenderTarget(heroRT);
+    this.renderer.setClearColor(0x000000, 1.0);
+    this.renderer.clear(true, false, false);
+    const drawn = this.heroCloudField.render(this.renderer, camera, opts);
+    if (drawn <= 0) return skyOnly;
+
+    const mu = this.heroMergeMaterial.uniforms;
+    mu.uSkyCloud.value = skyRT.textures[0];
+    mu.uSkyDepth.value = skyRT.textures[1];
+    mu.uHeroCloud.value = heroRT.textures[0];
+    mu.uHeroDepth.value = heroRT.textures[1];
+    this.renderer.setRenderTarget(mergeRT);
+    this.renderer.render(this.heroMergeScene, camera);
+    return [mergeRT.textures[0], mergeRT.textures[1]];
   }
 
   private createSingleCloudMaterial(
@@ -857,16 +937,25 @@ export class CloudEngine {
     const prevSkyState = this.skyscapeSystem.getHdrRenderState();
     const prevHeroEncode = this.heroCloudField.getHdrEncodeScale();
 
-    const faceCloudRT = new THREE.WebGLRenderTarget(faceSize, faceSize, {
-      count: 2,
-      format: THREE.RGBAFormat,
-      type: cubeRTType,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      depthBuffer: false,
-      stencilBuffer: false,
-      generateMipmaps: false,
-    });
+    const makeFaceMrt = () => {
+      const rt = new THREE.WebGLRenderTarget(faceSize, faceSize, {
+        count: 2,
+        format: THREE.RGBAFormat,
+        type: cubeRTType,
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        depthBuffer: false,
+        stencilBuffer: false,
+        generateMipmaps: false,
+      });
+      rt.textures[1].minFilter = THREE.NearestFilter;
+      rt.textures[1].magFilter = THREE.NearestFilter;
+      return rt;
+    };
+    // Separate Skyscape / Hero / merged face MRTs -> same depth-accurate occlusion as the live view
+    const faceCloudRT = makeFaceMrt();
+    const faceHeroRT = makeFaceMrt();
+    const faceMergeRT = makeFaceMrt();
     const cubeRT = new THREE.WebGLCubeRenderTarget(faceSize, {
       format: THREE.RGBAFormat,
       type: cubeRTType,
@@ -1022,8 +1111,9 @@ export class CloudEngine {
           this.renderer.clear(true, false, false);
           this.skyscapeSystem.render(this.renderer, cubeCam);
 
-          // Pass 1B: Real A100 Navier-Stokes Hero fluid clouds composited over procedural skyscape
-          this.heroCloudField.render(this.renderer, cubeCam, {
+          // Pass 1B + 1C: Real A100 Navier-Stokes Hero fluid clouds into their own face MRT,
+          // depth-merged with the procedural skyscape (identical occlusion to the live view)
+          const [faceColorTex] = this.renderHeroAndMerge(cubeCam, faceCloudRT, faceHeroRT, faceMergeRT, {
             atmosphere: this.currentSkyAtm,
             sunDir: this.tmpSunDir,
             windOffset: this.skyscapeSystem.getWindOffset(),
@@ -1037,6 +1127,7 @@ export class CloudEngine {
             lightningDir: lightning.dir,
             dt: 0,
           });
+          hdrFaceMat.uniforms.uCloudTex.value = faceColorTex;
 
           // Pass 2: Linear HDR sky + cloud composite accumulated into cubeRT face f
           this.renderer.setRenderTarget(cubeRT, f);
@@ -1064,6 +1155,8 @@ export class CloudEngine {
       this.heroCloudField.setHdrEncodeScale(prevHeroEncode);
       this.renderer.setRenderTarget(prevTarget, prevCubeFace, prevMipLevel);
       faceCloudRT.dispose();
+      faceHeroRT.dispose();
+      faceMergeRT.dispose();
       cubeRT.dispose();
       equirectRT.dispose();
       hdrFaceMat.dispose();
@@ -1215,6 +1308,10 @@ export class CloudEngine {
     this.historyRTs[0].dispose();
     this.historyRTs[1].dispose();
     this.skyCloudRT.dispose();
+    this.heroCloudRT.dispose();
+    this.mergedCloudRT.dispose();
+    this.heroMergeMesh.geometry.dispose();
+    this.heroMergeMaterial.dispose();
     this.skyHistoryRTs[0].dispose();
     this.skyHistoryRTs[1].dispose();
     this.godRaysRT.dispose();
@@ -1722,26 +1819,34 @@ export class CloudEngine {
       this.renderer.clear(true, false, false);
       this.skyscapeSystem.render(this.renderer, this.camera);
 
-      // Pass 1B (Hybrid Hero Field): Real A100 Navier-Stokes fluid volumes composited front-of-horizon
-      // via exact hardware premultiplied-alpha radiative transfer (zero extra RT or resolve cost!)
+      // Pass 1B + 1C (Hybrid Hero Field): Real A100 Navier-Stokes fluid volumes rendered into their own
+      // MRT, then depth-sorted against the Skyscape MRT (true occlusion, zero X-ray bleed)
       const lightning = this.skyscapeSystem.getLightningState();
-      this.heroCloudField.render(this.renderer, this.camera, {
-        atmosphere: this.currentSkyAtm,
-        sunDir: this.tmpSunDir,
-        windOffset: this.skyscapeSystem.getWindOffset(),
-        density: this.params.density,
-        detail: this.params.detail,
-        simTime: this.simTime,
-        frameIndex: this.frameIndex,
-        maxPrimarySteps: Math.min(quality.primary, 64),
-        lightSteps: Math.min(quality.light, 5),
-        lightningIntensity: lightning.intensity,
-        lightningDir: lightning.dir,
-        dt,
-      });
+      const [curCloudTex, curDepthTex] = this.renderHeroAndMerge(
+        this.camera,
+        this.skyCloudRT,
+        this.heroCloudRT,
+        this.mergedCloudRT,
+        {
+          atmosphere: this.currentSkyAtm,
+          sunDir: this.tmpSunDir,
+          windOffset: this.skyscapeSystem.getWindOffset(),
+          density: this.params.density,
+          detail: this.params.detail,
+          simTime: this.simTime,
+          frameIndex: this.frameIndex,
+          maxPrimarySteps: Math.min(quality.primary, 64),
+          lightSteps: Math.min(quality.light, 5),
+          lightningIntensity: lightning.intensity,
+          lightningDir: lightning.dir,
+          dt,
+        }
+      );
 
       // Pass 2 (Skyscape): Full-resolution 2x2 temporal reconstruction + wind-compensated 3x3 AABB clamping
       const sru = this.skyResolveMaterial.uniforms;
+      sru.uCurrentCloud.value = curCloudTex;
+      sru.uCurrentDepth.value = curDepthTex;
       sru.uHistoryCloud.value = this.skyHistoryRTs[readIdx].texture;
       sru.uSubPixelCoord.value.copy(this.skySubPixelOffset);
       sru.uWindDelta.value.copy(this.skyscapeSystem.getWindDelta());
@@ -1865,6 +1970,8 @@ export class CloudEngine {
 
     this.skyFullRes.set(skyW, skyH);
     this.skyCloudRT.setSize(skyW, skyH);
+    this.heroCloudRT.setSize(skyW, skyH);
+    this.mergedCloudRT.setSize(skyW, skyH);
     this.skyHistoryRTs[0].setSize(skyW, skyH);
     this.skyHistoryRTs[1].setSize(skyW, skyH);
     this.skyResolveMaterial.uniforms.uQuarterRes.value.set(skyW, skyH);

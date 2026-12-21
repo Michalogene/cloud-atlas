@@ -166,6 +166,31 @@ float heightGradient(float h, float maxH, float cloudType) {
   return botGrad * topGrad * domeTaper;
 }
 
+// Soft summit ceiling: identity below the knee, asymptotic roll-off above it so no column is ever
+// sliced flat against the layer shell (eliminates the uniform "flat ceiling cut" seen from above).
+float softCeilH(float h) {
+  const float KNEE = 0.80;
+  const float ROLL = 0.16;
+  float over = max(h - KNEE, 0.0);
+  return clamp(min(h, KNEE) + ROLL * (1.0 - exp(-over / ROLL)), 0.24, 0.96);
+}
+
+// Deck regime: 0 = scattered convective cumulus, 1 = merging stratocumulus / overcast sea of clouds
+float deckRegime() {
+  return smoothstep(0.60, 0.94, uCoverage);
+}
+
+// Cellular stratocumulus billow field from the already-fetched 3D shape octaves (zero extra fetches):
+// 1 = deep moisture-heavy billow core, 0 = thin bright inter-cell trough / crevasse
+float cellBillowField(vec4 shape) {
+  return smoothstep(0.28, 0.78, shape.g * 0.55 + shape.r * 0.30 + shape.b * 0.15);
+}
+
+// Organic underside relief for decks: billow cores sit on the LCL, troughs lift up to ~0.25 km
+float deckBaseLift(float deckness, float cellField, float lowFbm) {
+  return deckness * (0.085 * (1.0 - cellField) + max(lowFbm - 0.5, 0.0) * 0.04);
+}
+
 // Shared advected + organically leaned 3D shape coordinate (zero extra 3D texture fetches!)
 vec3 computeShapeCoord(vec3 p, float hNorm, float localType, vec4 cachedWB) {
   vec3 pAdv = vec3(p.x + uWindOffset.x, p.y, p.z + uWindOffset.y);
@@ -198,7 +223,7 @@ float evaluateCoarseFromWeather(
   float minH = mix(mix(0.30, 0.40, wm.w), 0.44, overcastLock);
   float maxH = mix(0.68, 1.00, wm.w);
   float hApprox = mix(minH, maxH, wm.z);
-  if (hNorm >= hApprox + 0.26) return 0.0;
+  if (hNorm >= min(hApprox + 0.40, 0.97)) return 0.0;
 
   vec3 shapeCoord = computeShapeCoord(p, hNorm, wm.w, cachedWB);
   vec4 shape = texture(uShapeTex, shapeCoord);
@@ -210,16 +235,24 @@ float evaluateCoarseFromWeather(
     : 1.0;
   if (holeMask <= 0.004) return 0.0;
 
+  float deckness = deckRegime();
+  float cellField = cellBillowField(shape);
   float effCov = clamp(wm.x * holeMask, 0.0, 1.0);
-  float hScale = clamp(hApprox + (shape.r - 0.5) * 0.16, 0.26, 1.0);
-  if (hNorm >= hScale) return 0.0;
+  float hScale = softCeilH(
+    hApprox + (shape.r - 0.5) * 0.18 + (shape.b - 0.5) * 0.10 + (cellField - 0.5) * 0.30 * deckness
+  );
+  float hBase = deckBaseLift(deckness, cellField, lowFbm);
+  float hN = hNorm - hBase;
+  float hS = max(hScale - hBase, 0.22);
+  if (hN <= 0.0 || hN >= hS) return 0.0;
 
-  float hGrad = heightGradient(hNorm, hScale, wm.w);
+  float hGrad = heightGradient(hN, hS, wm.w);
   if (hGrad <= 0.004) return 0.0;
 
-  float hRel = clamp(hNorm / max(hScale, 0.24), 0.0, 1.0);
-  float coreCeilingBand = smoothstep(0.04, 0.24, hRel) * smoothstep(0.92, 0.46, hRel);
-  float overcastBaseFloor = (0.48 + 0.34 * lowFbm + 0.18 * wm.z) * coreCeilingBand;
+  float hRel = clamp(hN / max(hS, 0.24), 0.0, 1.0);
+  float ceilTop = mix(0.62, 0.94, cellField);
+  float coreCeilingBand = smoothstep(0.04, 0.24, hRel) * (1.0 - smoothstep(ceilTop - 0.46, ceilTop, hRel));
+  float overcastBaseFloor = (0.30 + 0.50 * cellField + 0.12 * lowFbm + 0.08 * wm.z) * coreCeilingBand;
 
   float shapeErode = (1.0 - lowFbm) * mix(0.42, 0.52, wm.w) * (1.0 - overcastLock * 0.72 * coreCeilingBand);
   float baseShape = max(shape.r, mix(0.0, overcastBaseFloor, overcastLock));
@@ -227,7 +260,9 @@ float evaluateCoarseFromWeather(
   float covCut = mix(0.65, 0.05, effCov);
   float d = remap(baseCloud, covCut * (1.0 - effCov * 0.78), 1.0, 0.0, 1.0) * mix(0.92, 1.14, effCov);
   d = smoothstep(0.025, 0.28, d) * mix(0.80, 1.0, d);
-  return clamp(d, 0.0, 1.0);
+  // Physically varied optical thickness: dense billow cores vs thin bright troughs (shadows match full density)
+  float opticalVar = mix(1.0, mix(0.50, 1.40, cellField), deckness);
+  return clamp(d, 0.0, 1.0) * opticalVar;
 }
 
 // Full 3D Volumetric Cloud Density (Single-mode 3-octave cauliflower florets + sculpted overcast shelves!)
@@ -258,7 +293,19 @@ float sampleCloudDensityFromWeather(
   float heightField = wm.z;
   float localType = wm.w;
 
-  float maxPossibleH = mix(0.66, 1.00, localType) + 0.26;
+  // Hybrid Hero-Cloud hand-off: gently THIN (never punch out) procedural coverage only inside the
+  // annulus where real Navier-Stokes hero cumulus actually live. The zenith column (< 2 km) is never
+  // touched, so looking straight up is seamless at every coverage level (no overhead donut cut-out).
+  if (uHeroClearRadius > 0.5 && uEquirectangular < 0.5) {
+    float horizDist = length(p.xz - cameraPosition.xz);
+    float yieldStrength = clamp(uHeroClearRadius / 11.0, 0.0, 1.0) * (1.0 - overcastLock);
+    float heroBand =
+      smoothstep(2.0, 6.0, horizDist) *
+      (1.0 - smoothstep(uHeroClearRadius * 0.9, uHeroClearRadius * 1.6, horizDist));
+    deckCov *= 1.0 - 0.45 * yieldStrength * heroBand;
+  }
+
+  float maxPossibleH = min(mix(0.66, 1.00, localType) + 0.40, 0.97);
   if (deckCov <= 0.004 || hNorm >= maxPossibleH) {
     infoOut = vec4(0.0, 1.0, 0.5, localType);
     return 0.0;
@@ -290,24 +337,39 @@ float sampleCloudDensityFromWeather(
     uBreaks * holeActivity;
 
   float effCov = clamp(deckCov * holeMask, 0.0, 1.0);
+  float deckness = deckRegime();
+  float cellField = cellBillowField(shape);
 
+  // Multi-scale summit relief: macro towers (shape.r) + mid domes (shape.b) + small turrets (shape.a),
+  // plus cellular billow domes that dominate as the deck closes -> rounded domes, ridges & deep valleys
   float minH = mix(mix(0.30, 0.40, localType), 0.44, overcastLock);
   float maxH = mix(0.68, 1.00, localType);
-  float domeVar = (shape.r - 0.5) * 0.22 + (lowFbm - 0.5) * 0.12;
-  float hScale = clamp(mix(minH, maxH, heightField) + rimBoost * 0.16 + domeVar, 0.26, 1.0);
+  float domeVar =
+    (shape.r - 0.5) * 0.24 +
+    (shape.b - 0.5) * 0.14 +
+    (shape.a - 0.5) * 0.08 +
+    (lowFbm - 0.5) * 0.08;
+  float cellDome = (cellField - 0.5) * 0.30 * deckness;
+  float hScale = softCeilH(mix(minH, maxH, heightField) + rimBoost * 0.16 + domeVar + cellDome);
   infoOut = vec4(effCov, holeMask, hScale, localType);
 
-  if (hNorm >= hScale) return 0.0;
-  float hGrad = heightGradient(hNorm, hScale, localType);
+  // Organic deck underside (flat LCL kept for scattered cumulus where deckness = 0)
+  float hBase = deckBaseLift(deckness, cellField, lowFbm);
+  float hN = hNorm - hBase;
+  float hS = max(hScale - hBase, 0.22);
+  if (hN <= 0.0 || hN >= hS) return 0.0;
+  float hGrad = heightGradient(hN, hS, localType);
   if (hGrad <= 0.004) return 0.0;
 
-  float hRel = clamp(hNorm / max(hScale, 0.24), 0.0, 1.0);
+  float hRel = clamp(hN / max(hS, 0.24), 0.0, 1.0);
 
-  // Layered overcast ceiling: continuous solid cover from ground (no pinholes) while preserving internal
-  // stratocumulus shelves, convective rolls, and volumetric corridors when flying inside!
-  float coreCeilingBand = smoothstep(0.06, 0.26, hRel) * smoothstep(0.90, 0.44, hRel);
-  float shelfStrata = 0.72 + 0.28 * sin(hRel * 7.8 + shape.r * 3.4 + heightField * 2.6);
-  float overcastBaseFloor = (0.34 + 0.42 * lowFbm + 0.24 * heightField) * shelfStrata * coreCeilingBand;
+  // Cellular overcast body: continuous cover from below (no pinholes) but with physically varied optical
+  // thickness — deep billow cores fill nearly to their dome, thin troughs stay shallow & bright.
+  float ceilTop = mix(0.62, 0.94, cellField);
+  float coreCeilingBand = smoothstep(0.06, 0.26, hRel) * (1.0 - smoothstep(ceilTop - 0.46, ceilTop, hRel));
+  float shelfStrata = 0.74 + 0.26 * sin(hRel * 7.8 + shape.r * 3.4 + heightField * 2.6);
+  float overcastBaseFloor =
+    (0.26 + 0.52 * cellField + 0.14 * lowFbm + 0.08 * heightField) * shelfStrata * coreCeilingBand;
 
   float shapeErode = (1.0 - lowFbm) * mix(0.44, 0.56, localType) * (1.0 - overcastLock * 0.42 * coreCeilingBand);
   float baseShape = max(shape.r, mix(0.0, overcastBaseFloor, overcastLock));
@@ -334,11 +396,14 @@ float sampleCloudDensityFromWeather(
     float detFbm = det.r * 0.52 + det.g * 0.31 + det.b * 0.17;
     outDetFbm = detFbm;
 
-    float flatBaseProtect = smoothstep(0.03, 0.18, hRel);
+    // Flat LCL base for cumulus; decks allow billowed undersides (no lifeless flat slab from below)
+    float flatBaseProtect = mix(smoothstep(0.03, 0.18, hRel), 1.0, deckness * 0.6);
     float detCarve = mix(1.0 - detFbm * 0.74, 1.0 - detFbm, flatBaseProtect);
     // Keep sculpting active even inside overcast cores (min floor 0.34) so interiors stay richly sculpted!
     float shellMask = max(smoothstep(0.94, 0.05, baseMass), overcastLock * 0.34);
-    float erodeAmt = detCarve * 0.64 * uDetail * detailLod * shellMask;
+    // Stronger billowing erosion on upper domes -> cauliflower crowns & shaded valleys from above
+    float topBillow = smoothstep(0.50, 0.92, hRel);
+    float erodeAmt = detCarve * 0.64 * uDetail * detailLod * shellMask * (1.0 + 0.55 * topBillow);
     float carved = remap(baseMass, erodeAmt, 1.0, 0.0, 1.0);
 
     // Octave 2 (< 26 km, outer visible shell only): crisp secondary cauliflower florets (zero-mean plump relief!)
@@ -369,20 +434,12 @@ float sampleCloudDensityFromWeather(
     finalDensity = smoothstep(0.018, 0.26, baseMass) * mix(0.82, 1.0, baseMass);
   }
 
-  // Hybrid Hero-Cloud foreground handoff: smoothly yields foreground (0..uHeroClearRadius km)
-  // to real Navier-Stokes Colab hero clouds while keeping the full 285 km distant horizon & Overcast seamless!
-  float heroBgMask = 1.0;
-  if (uHeroClearRadius > 0.5 && uEquirectangular < 0.5) {
-    float horizDist = length(p.xz - cameraPosition.xz);
-    heroBgMask = smoothstep(uHeroClearRadius * 0.65, uHeroClearRadius * 1.45, horizDist);
-    // Always preserve distant horizon + sea-of-clouds when high above or in solid Overcast
-    heroBgMask = max(heroBgMask, overcastLock);
-  }
-
-  // When flying directly inside the cloud deck, soften immediate <380m fog so volumetric cloud walls & canyons remain visible!
-  float nearCamSoft = mix(1.0, smoothstep(0.04, 0.38, tDist), overcastLock * 0.55 + 0.25);
+  // Only the immediate <220 m near-plane is softened (camera-clip guard); beyond that, near-field
+  // extinction is fully physical so distant clouds & hero volumes genuinely vanish inside dense cloud.
+  float nearCamSoft = mix(1.0, smoothstep(0.02, 0.22, tDist), 0.15 + 0.20 * overcastLock);
   float verticalMass = mix(0.92, 1.15, smoothstep(0.04, 0.56, hRel));
-  return clamp(finalDensity * verticalMass * nearCamSoft * heroBgMask, 0.0, 1.0);
+  float opticalVar = mix(1.0, mix(0.50, 1.40, cellField), deckness);
+  return clamp(finalDensity * verticalMass * nearCamSoft, 0.0, 1.0) * opticalVar;
 }
 
 // Fast sun shadow sample (reuses current wm on near steps < 0.7 km -> 1 single 3D tap!)
@@ -668,15 +725,10 @@ void main() {
 
       vec4 cachedWB;
       vec4 wm = sampleWeatherMacro(p.xz, cachedWB);
-      float roughMaxH = mix(0.68, 1.00, wm.w) + 0.26;
-      float horizDist = length(p.xz - cameraPosition.xz);
-      bool inHeroClear =
-        (uHeroClearRadius > 0.5) &&
-        (!isEquirect) &&
-        (overcastLock < 0.05) &&
-        (horizDist < uHeroClearRadius * 0.64);
+      float roughMaxH = min(mix(0.68, 1.00, wm.w) + 0.40, 0.97);
+      // No hard hero clear-out skip here: Hero <-> Skyscape occlusion is resolved depth-accurately in
+      // SKYSCAPE_HERO_MERGE_FRAGMENT_SHADER, and the hero hand-off only thins coverage softly.
       bool weatherEmpty =
-        inHeroClear ||
         (wm.x <= 0.004) ||
         (hNorm <= 0.001) ||
         (hNorm >= roughMaxH) ||
@@ -1048,5 +1100,83 @@ void main() {
     res = vec4(0.0, 0.0, 0.0, 1.0);
   }
   fragColor = res;
+}
+`;
+
+/**
+ * Pass 1C: Depth-Aware Skyscape <-> Hero Merge (before the Skyscape TAA resolve)
+ *
+ * Inputs are two independent premultiplied radiative-transfer layers, each with an MRT pair:
+ *   color = (L * encode, T), depth = (meanDepth/range * opacity, opacity, 0, T)
+ * The procedural Skyscape and the Hero fluid field are rendered into SEPARATE render targets and
+ * merged here into a third MRT target, so no framebuffer is ever read and written at the same time.
+ *
+ * Per pixel the two layers are depth-sorted with a soft distance-proportional hand-off band:
+ *   hero in front:  L = L_h + T_h * L_s      sky in front:  L = L_s + T_s * L_h
+ * so Hero clouds behind an opaque Skyscape wall / inside dense deck fog are fully occluded, while Hero
+ * clouds in front of distant Skyscape cover it naturally, with no hard cut-out seams.
+ */
+export const SKYSCAPE_HERO_MERGE_FRAGMENT_SHADER = /* glsl */ `
+precision highp float;
+
+in vec2 vNdc;
+in vec2 vUv;
+layout(location = 0) out vec4 outColor;
+layout(location = 1) out vec4 outDepth;
+
+uniform sampler2D uSkyCloud;
+uniform sampler2D uSkyDepth;
+uniform sampler2D uHeroCloud;
+uniform sampler2D uHeroDepth;
+uniform float uDepthRange;
+
+void main() {
+  vec4 sC = texture(uSkyCloud, vUv);
+  vec4 sD = texture(uSkyDepth, vUv);
+  vec4 hC = texture(uHeroCloud, vUv);
+  vec4 hD = texture(uHeroDepth, vUv);
+
+  float tS = clamp(sC.a, 0.0, 1.0);
+  float tH = clamp(hC.a, 0.0, 1.0);
+  float opS = 1.0 - tS;
+  float opH = 1.0 - tH;
+  vec3 lS = max(sC.rgb, vec3(0.0));
+  vec3 lH = max(hC.rgb, vec3(0.0));
+
+  // Fast paths: one layer empty -> pass the other through untouched (bit-exact Skyscape when no hero)
+  if (opH <= 1e-4) {
+    outColor = vec4(lS, tS);
+    outDepth = sD;
+    return;
+  }
+  if (opS <= 1e-4) {
+    outColor = vec4(lH, tH);
+    outDepth = hD;
+    return;
+  }
+
+  float range = max(uDepthRange, 1.0);
+  float dS = sD.g > 1e-4 ? clamp(sD.r / sD.g, 0.0, 1.0) * range : range;
+  float dH = hD.g > 1e-4 ? clamp(hD.r / hD.g, 0.0, 1.0) * range : range;
+
+  // Soft depth hand-off: ~0.35 km near the camera, widening with distance (opacity-weighted depths
+  // are centroids of extended media, so the band absorbs their spread without popping)
+  float band = 0.35 + 0.10 * min(dS, dH);
+  float heroBehind = smoothstep(-band, band, dH - dS);
+
+  vec3 heroFront = lH + tH * lS;
+  vec3 skyFront = lS + tS * lH;
+  vec3 L = mix(heroFront, skyFront, heroBehind);
+
+  float T = tH * tS;
+  float op = 1.0 - T;
+
+  // Visible opacity weights of each layer after occlusion -> merged centroid depth for TAA reprojection
+  float wH = mix(opH, tS * opH, heroBehind);
+  float wS = mix(tH * opS, opS, heroBehind);
+  float dMean = (dH * wH + dS * wS) / max(wH + wS, 1e-4);
+
+  outColor = vec4(max(L, vec3(0.0)), clamp(T, 0.0, 1.0));
+  outDepth = vec4(clamp(dMean / range, 0.0, 1.0) * op, op, 0.0, clamp(T, 0.0, 1.0));
 }
 `;
