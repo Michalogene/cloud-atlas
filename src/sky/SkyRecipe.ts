@@ -6,6 +6,7 @@
 export type WeatherRegime = 'fair' | 'broken' | 'overcast' | 'storm';
 export type AltitudePresetId = 'ground' | 'below' | 'inside' | 'above';
 export type TimePresetId = 'dawn' | 'morning' | 'midday' | 'golden' | 'dusk' | 'bluehour';
+export type SkyTextureMode = 'auto' | 'procedural' | 'fluid';
 
 export interface SkyRecipe {
   seed: number;            // 1..999999 deterministic cloud topology & street orientation
@@ -233,11 +234,12 @@ export function decodeRecipeFromSearch(search: string): {
   hasUrlParams: boolean;
   initialMode: 'skyscape' | 'single';
   initialVolumeId: string | null;
+  skyTextureMode: SkyTextureMode;
 } {
   const raw = search.startsWith('?') || search.startsWith('#') ? search.slice(1) : search;
   const sp = new URLSearchParams(raw);
   const modeParam = sp.get('mode');
-  const skyOnlyKeys = ['seed', 'time', 'preset', 'regime', 'cov', 'brk', 'type', 'alt', 'wind'];
+  const skyOnlyKeys = ['seed', 'time', 'preset', 'regime', 'cov', 'brk', 'type', 'alt', 'wind', 'skytex'];
   const hasSkyParams = skyOnlyKeys.some((k) => sp.has(k));
   let initialMode: 'skyscape' | 'single' = 'single';
   if (modeParam === 'sky' || modeParam === 'skyscape') {
@@ -249,7 +251,15 @@ export function decodeRecipeFromSearch(search: string): {
   }
   const initialVolumeId = sp.get('vol');
 
-  const keys = ['mode', 'vol', 'seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch'];
+  const rawSkyTex = sp.get('skytex')?.trim().toLowerCase() ?? '';
+  let skyTextureMode: SkyTextureMode = 'auto';
+  if (rawSkyTex === 'procedural' || rawSkyTex === 'proc' || rawSkyTex === 'v3' || rawSkyTex === 'sky-v3' || rawSkyTex === 'off' || rawSkyTex === '0') {
+    skyTextureMode = 'procedural';
+  } else if (rawSkyTex === 'fluid' || rawSkyTex === 'v4' || rawSkyTex === 'sky-v4' || rawSkyTex === 'colab' || rawSkyTex === 'ns' || rawSkyTex === '1') {
+    skyTextureMode = 'fluid';
+  }
+
+  const keys = ['mode', 'vol', 'seed', 'time', 'preset', 'sunEl', 'sunAz', 'regime', 'cov', 'brk', 'type', 'dens', 'det', 'wind', 'alt', 'yaw', 'pitch', 'skytex'];
   const hasUrlParams = keys.some((k) => sp.has(k));
 
   const recipe: SkyRecipe = { ...DEFAULT_SKY_RECIPE };
@@ -257,7 +267,7 @@ export function decodeRecipeFromSearch(search: string): {
     const solar = computeSolarAngles(recipe.timeOfDay);
     recipe.sunElevation = solar.sunElevation;
     recipe.sunAzimuth = solar.sunAzimuth;
-    return { recipe, hasUrlParams: false, initialMode, initialVolumeId };
+    return { recipe, hasUrlParams: false, initialMode, initialVolumeId, skyTextureMode };
   }
 
   if (sp.has('seed')) recipe.seed = normalizeSeed(sp.get('seed'));
@@ -317,7 +327,7 @@ export function decodeRecipeFromSearch(search: string): {
   const pitch = num('pitch');
   if (pitch !== null) recipe.pitchDeg = clamp(pitch, -80, 80);
 
-  return { recipe, hasUrlParams: true, initialMode, initialVolumeId };
+  return { recipe, hasUrlParams: true, initialMode, initialVolumeId, skyTextureMode };
 }
 
 /**

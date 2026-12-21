@@ -30,6 +30,7 @@ import {
   SKYSCAPE_DEPTH_RANGE_KM,
   VolumetricCloudSystem,
 } from '../weather/VolumetricCloudSystem';
+import type { SkyTextureMode, SkyTextureStatus } from '../weather/SkyFluidLoader';
 import { HeroCloudField, type HeroRenderOptions } from '../weather/HeroCloudField';
 import {
   ALTITUDE_VIEW_PRESETS,
@@ -273,7 +274,8 @@ export class CloudEngine {
     onStats?: (stats: EngineStats) => void,
     onTimelapseSync?: (update: TimelapseSyncUpdate) => void,
     onSunDrag?: (sunElevation: number, sunAzimuth: number) => void,
-    onSunScreenUpdate?: (state: SunScreenState) => void
+    onSunScreenUpdate?: (state: SunScreenState) => void,
+    initialSkyTextureMode: SkyTextureMode = 'auto'
   ) {
     this.canvas = canvas;
     this.params = { ...initialParams };
@@ -395,11 +397,17 @@ export class CloudEngine {
       generateMipmaps: false,
     });
 
-    // Game-ready continuous Skyscape volumetric system (GPU-baked 3D textures in ~15ms — zero CPU stall!)
+    // Game-ready continuous Skyscape volumetric system (GPU-baked 3D textures in ~15ms — zero CPU stall;
+    // transparently upgrades to Colab Navier-Stokes fluid volumes when present in public/sky-fluid/)
     this.skyscapeSystem = new VolumetricCloudSystem(
       this.renderer,
       this.hdrEncodeScale,
-      this.isCompactMobile
+      this.isCompactMobile,
+      initialSkyTextureMode,
+      () => {
+        this.historyValid = false;
+        this.paramMotion = 1.0;
+      }
     );
     this.skyscapeSystem.applySeed(initialParams.seed);
 
@@ -901,14 +909,29 @@ export class CloudEngine {
     }
   }
 
-  /** Wait until real A100 Navier-Stokes hero clouds are loaded & snapped to 100% opacity (used by CLI/MCP exports) */
+  /** Wait until real A100 Navier-Stokes hero clouds & optional Sky v4 fluid textures are loaded (used by CLI/MCP exports) */
   public async waitForHeroClouds(): Promise<boolean> {
-    const ok = await this.heroCloudField.waitForReady();
+    const [ok] = await Promise.all([
+      this.heroCloudField.waitForReady(),
+      this.skyscapeSystem.waitForFluidReady(),
+    ]);
     if (ok) {
       this.heroCloudField.snapFadeIn();
       this.historyValid = false;
     }
     return ok;
+  }
+
+  /** Instant zero-reload A/B switch between `procedural` (sky-v3), `fluid` (sky-v4 Colab), and `auto` */
+  public async setSkyTextureMode(mode: SkyTextureMode): Promise<SkyTextureStatus> {
+    const status = await this.skyscapeSystem.setSkyTextureMode(mode);
+    this.historyValid = false;
+    this.paramMotion = 1.0;
+    return status;
+  }
+
+  public getSkyTextureStatus(): SkyTextureStatus {
+    return this.skyscapeSystem.getTextureStatus();
   }
 
   /**

@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "ready": false,
+  "pipeline": "sky-v4-navier-stokes",
+  "note": "Placeholder manifest while Colab fluid textures are not yet deposited. Run scripts/generate_sky_v4_fluid.ipynb on Google Colab and extract sky_v4_fluid_pack.zip directly into public/sky-fluid/.",
+  "files": {
+    "shape": "./sky-fluid/sky_shape_fluid.bin.gz",
+    "detail": "./sky-fluid/sky_detail_fluid.bin.gz",
+    "weather": "./sky-fluid/sky_weather_fluid.bin.gz"
+  }
+}

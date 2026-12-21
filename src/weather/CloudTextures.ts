@@ -268,14 +268,75 @@ out vec4 fragColor;
 
 uniform vec4 uSeedVec;
 uniform float uCellMix;
+uniform sampler2D uFluidWeatherTex;
+uniform float uUseFluidWeather;
 
 ${PERIODIC_NOISE_GLSL}
+
+// Strictly periodic conformal integer-lattice transforms on T^2 (zero tile seam at u,v = 0/1!)
+const mat2 LAT_R45 = mat2(1.0, -1.0, 1.0, 1.0);   // 45 deg, scale sqrt(2)
+const mat2 LAT_R26 = mat2(2.0, -1.0, 1.0, 2.0);   // 26.6 deg, scale sqrt(5)
+const mat2 LAT_R63 = mat2(1.0, 2.0, -2.0, 1.0);   // -63.4 deg, scale sqrt(5)
+const mat2 LAT_R18 = mat2(3.0, -1.0, 1.0, 3.0);   // 18.4 deg, scale sqrt(10)
+
+vec4 sampleFluidWeather(vec2 uv, vec2 sA, vec2 sB, vec2 sC) {
+  // Multi-scale periodic fluid domain warp driven directly by 2D Navier-Stokes mesoscale basis
+  vec4 wMacro0 = textureLod(uFluidWeatherTex, fract(uv + sA), 0.0);
+  vec4 wMacro1 = textureLod(uFluidWeatherTex, fract(LAT_R45 * uv + sB + vec2(0.17, 0.63)), 0.0);
+  vec2 warp = (vec2(wMacro0.a, wMacro1.a) - 0.5) * 0.24 + (vec2(wMacro0.b, wMacro1.r) - 0.5) * 0.08;
+
+  vec4 wFineW = textureLod(uFluidWeatherTex, fract(LAT_R26 * uv + sC + warp * 0.35 + vec2(0.41, 0.29)), 0.0);
+  vec2 fineWarp = (wFineW.ra - 0.5) * 0.06;
+
+  // R: Hierarchical Fluid Macro Coverage (synoptic fronts + mesoscale convergence bands + fluid open-cell domes)
+  vec4 fSyn = textureLod(uFluidWeatherTex, fract(uv + sA * 0.7 + warp * 0.55), 0.0);
+  vec4 fMac = textureLod(uFluidWeatherTex, fract(LAT_R45 * uv + sB + warp * 0.85 + fineWarp), 0.0);
+  vec4 fMed = textureLod(uFluidWeatherTex, fract(LAT_R26 * uv + sC + warp * 0.65 + fineWarp + vec2(0.31, 0.57)), 0.0);
+  vec4 fHi  = textureLod(uFluidWeatherTex, fract(LAT_R18 * uv + sA + warp * 0.45 + fineWarp + vec2(0.67, 0.19)), 0.0);
+
+  float wCell = clamp(uCellMix, 0.18, 0.50);
+  float covRaw =
+    fSyn.r * ((1.0 - wCell) * 0.38) +
+    fMac.r * ((1.0 - wCell) * 0.40) +
+    fMed.b * ((1.0 - wCell) * 0.22) +
+    fMed.r * (wCell * 0.62) +
+    fHi.b  * (wCell * 0.38);
+  // Subtle zero-mean fine cellular modulation & fair-weather fractus wisps around main banks
+  covRaw += (fHi.r - 0.50) * 0.075;
+  float coverageField = remap(covRaw, 0.21, 0.78, 0.0, 1.0);
+
+  // G: Fluid Volumetric Holes / Open-Cell Clearing Pockets (smooth advected rifts, zero circular Voronoi stamps!)
+  vec4 hLarge = textureLod(uFluidWeatherTex, fract(uv + sB + warp * 0.80 + vec2(0.23, 0.71)), 0.0);
+  vec4 hMed   = textureLod(uFluidWeatherTex, fract(LAT_R63 * uv + sC + warp * 0.55 + fineWarp + vec2(0.53, 0.13)), 0.0);
+  float holeLarge = smoothstep(0.08, 0.72, hLarge.g);
+  float holeMed   = smoothstep(0.10, 0.76, hMed.g);
+  float edgePerturb = (fHi.a - 0.5) * 0.22;
+  float holeField = clamp(min(holeLarge, mix(1.0, holeMed * 1.06, 0.82)) + edgePerturb, 0.0, 1.0);
+
+  // B: Multi-Scale Fluid Cloud Top Relief (sea-of-clouds domes + convective towers + fluid shear ridges)
+  float hMacro = fSyn.b * 0.34 + fMac.b * 0.36;
+  float hCells = fMed.b * 0.20 + fHi.b * 0.10;
+  float ridge = 1.0 - abs(fMac.a * 2.0 - 1.0);
+  float heightField = hMacro + hCells * 0.86 + (ridge * ridge) * 0.14;
+  heightField = remap(heightField, 0.17, 0.82, 0.0, 1.0);
+  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.54 + heightField * 0.46;
+
+  // A: Regional Fluid Cloud Type / Moisture Variation
+  float typeField = clamp(fSyn.a * 0.58 + fMac.a * 0.42, 0.0, 1.0);
+
+  return vec4(coverageField, holeField, heightField, typeField);
+}
 
 void main() {
   vec2 uv = vUv;
   vec2 sA = fract(uSeedVec.xy * 0.137);
   vec2 sB = fract(uSeedVec.zw * 0.193);
   vec2 sC = fract(vec2(uSeedVec.x + uSeedVec.z, uSeedVec.y - uSeedVec.w) * 0.113);
+
+  if (uUseFluidWeather > 0.5) {
+    fragColor = sampleFluidWeather(uv, sA, sB, sC);
+    return;
+  }
 
   // Periodic multi-scale domain warp for organic wind-swept cloud streets & non-geometric silhouettes
   vec2 warp = vec2(
@@ -416,7 +477,10 @@ export interface ProceduralCloudTextures {
   detailTex: THREE.Data3DTexture;
   weatherTex: THREE.Texture;
   blueNoiseTex: THREE.Texture;
+  shapeSize: number;
+  detailSize: number;
   rebakeWeather: (seedVec: [number, number, number, number], cellMix: number) => void;
+  setFluidWeatherBasis: (tex: THREE.Texture | null) => void;
   dispose: () => void;
 }
 
@@ -519,6 +583,7 @@ function createWeatherBaker(
 ): {
   rt: THREE.WebGLRenderTarget;
   rebake: (seedVec: [number, number, number, number], cellMix: number) => void;
+  setFluidWeatherBasis: (tex: THREE.Texture | null) => void;
   dispose: () => void;
 } {
   const rt = new THREE.WebGLRenderTarget(resolution, resolution, {
@@ -533,6 +598,20 @@ function createWeatherBaker(
     generateMipmaps: false,
   });
 
+  // Always keep a valid 1x1 fallback texture bound on uFluidWeatherTex so WebGL2 never warns about incomplete samplers
+  const dummyFluidTex = new THREE.DataTexture(
+    new Uint8Array([128, 128, 128, 128]),
+    1,
+    1,
+    THREE.RGBAFormat,
+    THREE.UnsignedByteType
+  );
+  dummyFluidTex.minFilter = THREE.LinearFilter;
+  dummyFluidTex.magFilter = THREE.LinearFilter;
+  dummyFluidTex.wrapS = THREE.RepeatWrapping;
+  dummyFluidTex.wrapT = THREE.RepeatWrapping;
+  dummyFluidTex.needsUpdate = true;
+
   const scene = new THREE.Scene();
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const geom = makeFullscreenTriangle();
@@ -545,13 +624,20 @@ function createWeatherBaker(
     uniforms: {
       uSeedVec: { value: new THREE.Vector4(1.13, 2.71, 5.39, 8.97) },
       uCellMix: { value: 0.34 },
+      uFluidWeatherTex: { value: dummyFluidTex },
+      uUseFluidWeather: { value: 0.0 },
     },
   });
   const mesh = new THREE.Mesh(geom, mat);
   mesh.frustumCulled = false;
   scene.add(mesh);
 
+  let lastSeedVec: [number, number, number, number] = [1.13, 2.71, 5.39, 8.97];
+  let lastCellMix = 0.34;
+
   const rebake = (seedVec: [number, number, number, number], cellMix: number) => {
+    lastSeedVec = [seedVec[0], seedVec[1], seedVec[2], seedVec[3]];
+    lastCellMix = cellMix;
     mat.uniforms.uSeedVec.value.set(seedVec[0], seedVec[1], seedVec[2], seedVec[3]);
     mat.uniforms.uCellMix.value = cellMix;
     const prevTarget = renderer.getRenderTarget();
@@ -560,13 +646,21 @@ function createWeatherBaker(
     renderer.setRenderTarget(prevTarget);
   };
 
+  const setFluidWeatherBasis = (tex: THREE.Texture | null) => {
+    mat.uniforms.uFluidWeatherTex.value = tex ?? dummyFluidTex;
+    mat.uniforms.uUseFluidWeather.value = tex ? 1.0 : 0.0;
+    rebake(lastSeedVec, lastCellMix);
+  };
+
   rebake([1.13, 2.71, 5.39, 8.97], 0.34);
 
   return {
     rt,
     rebake,
+    setFluidWeatherBasis,
     dispose: () => {
       rt.dispose();
+      dummyFluidTex.dispose();
       geom.dispose();
       mat.dispose();
     },
@@ -619,6 +713,8 @@ export function createProceduralCloudTextures(
   renderer: THREE.WebGLRenderer,
   compact = false
 ): ProceduralCloudTextures {
+  const shapeSize = compact ? 96 : 128;
+  const detailSize = compact ? 48 : 96;
   const shapeTex = compact
     ? bake3DTextureOnGPU(renderer, SHAPE_3D_BAKE_FRAGMENT, 96, 12, 8)
     : bake3DTextureOnGPU(renderer, SHAPE_3D_BAKE_FRAGMENT, 128, 16, 8);
@@ -633,7 +729,10 @@ export function createProceduralCloudTextures(
     detailTex,
     weatherTex: weatherBaker.rt.texture,
     blueNoiseTex: blueNoiseRT.texture,
+    shapeSize,
+    detailSize,
     rebakeWeather: weatherBaker.rebake,
+    setFluidWeatherBasis: weatherBaker.setFluidWeatherBasis,
     dispose: () => {
       shapeTex.dispose();
       detailTex.dispose();

@@ -24,6 +24,7 @@ import {
 } from './weather/WeatherSystem';
 import {
   SkyRecipe,
+  SkyTextureMode,
   TIME_PRESETS,
   TIME_PRESET_ORDER,
   computeSolarAngles,
@@ -32,6 +33,7 @@ import {
   normalizeSeed,
   randomSeed,
 } from './sky/SkyRecipe';
+import type { SkyTextureStatus } from './weather/SkyFluidLoader';
 import {
   encodeRadianceHDR,
   exportDawnToDuskVideo,
@@ -104,11 +106,12 @@ function buildInitialState(): {
   initialRecipe: SkyRecipe;
   hasUrlParams: boolean;
   initialVolumeId: string | null;
+  skyTextureMode: SkyTextureMode;
   isMobile: boolean;
 } {
   const isMobile = detectIsMobile();
   const search = typeof window !== 'undefined' ? window.location.search || window.location.hash : '';
-  const { recipe, hasUrlParams, initialMode, initialVolumeId } = decodeRecipeFromSearch(search);
+  const { recipe, hasUrlParams, initialMode, initialVolumeId, skyTextureMode } = decodeRecipeFromSearch(search);
 
   const params: RenderParams = {
     viewMode: initialMode,
@@ -139,7 +142,7 @@ function buildInitialState(): {
     turntable: !hasUrlParams && initialMode === 'single',
   };
 
-  return { params, initialRecipe: recipe, hasUrlParams, initialVolumeId, isMobile };
+  return { params, initialRecipe: recipe, hasUrlParams, initialVolumeId, skyTextureMode, isMobile };
 }
 
 function formatResolution(res: [number, number, number]): string {
@@ -254,6 +257,8 @@ interface SkyFactoryBridge {
   waitForReady: () => Promise<boolean>;
   setQuality: (q: QualityPreset) => void;
   setHudVisible: (visible: boolean) => void;
+  setSkyTextureSource: (mode: SkyTextureMode) => Promise<SkyTextureStatus>;
+  getSkyTextureStatus: () => SkyTextureStatus;
   renderConverged: (frames?: number) => void;
   renderHDRBase64: (width?: number, height?: number, samples?: number) => {
     base64: string;
@@ -450,7 +455,8 @@ function App() {
             }
             return sunState;
           });
-        }
+        },
+        boot.skyTextureMode
       );
 
       if (boot.params.viewMode === 'skyscape') {
@@ -525,6 +531,8 @@ function App() {
         setHudVisible: (visible: boolean) => {
           setHudVisible(visible);
         },
+        setSkyTextureSource: (mode: SkyTextureMode) => engine.setSkyTextureMode(mode),
+        getSkyTextureStatus: () => engine.getSkyTextureStatus(),
         renderConverged: (frames = 14) => {
           engine.renderConvergedFrames(frames);
         },

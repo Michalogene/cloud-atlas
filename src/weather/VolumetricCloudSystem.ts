@@ -8,6 +8,13 @@ import {
   createProceduralCloudTextures,
 } from './CloudTextures';
 import {
+  SkyFluidTextureBundle,
+  SkyTextureActiveSource,
+  SkyTextureMode,
+  SkyTextureStatus,
+  loadSkyFluidTextures,
+} from './SkyFluidLoader';
+import {
   DynamicAtmosphereState,
   LightningController,
   SKY_CLOUD_BASE_KM,
@@ -52,6 +59,15 @@ export const SKYSCAPE_DEPTH_RANGE_KM = 250.0;
  */
 export class VolumetricCloudSystem {
   private readonly textures: ProceduralCloudTextures;
+  private fluidBundle: SkyFluidTextureBundle | null = null;
+  private fluidLoadPromise: Promise<SkyFluidTextureBundle | null> | null = null;
+  private fluidProbeAttempted = false;
+  private fluidForceProbed = false;
+  private fluidLoading = false;
+  private requestedTextureMode: SkyTextureMode = 'auto';
+  private activeTextureSource: SkyTextureActiveSource = 'procedural';
+  private onTextureSourceChanged?: (status: SkyTextureStatus) => void;
+  private disposed = false;
   private readonly scene: THREE.Scene;
   private readonly mesh: THREE.Mesh;
   private readonly material: THREE.ShaderMaterial;
@@ -62,8 +78,16 @@ export class VolumetricCloudSystem {
   private activeSeed = -1;
   private readonly lightning = new LightningController();
 
-  constructor(renderer: THREE.WebGLRenderer, hdrEncodeScale: number, compact = false) {
+  constructor(
+    renderer: THREE.WebGLRenderer,
+    hdrEncodeScale: number,
+    compact = false,
+    initialTextureMode: SkyTextureMode = 'auto',
+    onTextureSourceChanged?: (status: SkyTextureStatus) => void
+  ) {
     this.textures = createProceduralCloudTextures(renderer, compact);
+    this.requestedTextureMode = initialTextureMode;
+    this.onTextureSourceChanged = onTextureSourceChanged;
     this.scene = new THREE.Scene();
 
     const geom = new THREE.BufferGeometry();
@@ -130,6 +154,120 @@ export class VolumetricCloudSystem {
     this.scene.add(this.mesh);
 
     this.applySeed(DEFAULT_SKY_RECIPE.seed);
+    if (this.requestedTextureMode !== 'procedural') {
+      void this.preloadFluidTextures(this.requestedTextureMode === 'fluid');
+    }
+  }
+
+  /**
+   * Non-blocking background load of Sky v4 periodic Navier-Stokes fluid textures.
+   * Starts instantly on procedural `sky-v3` textures (0 ms startup regression) and upgrades
+   * seamlessly when `public/sky-fluid/*.bin.gz` are present.
+   */
+  public preloadFluidTextures(forceProbeFiles = false): Promise<SkyTextureStatus> {
+    if (this.disposed) return Promise.resolve(this.getTextureStatus());
+    if (this.fluidBundle) {
+      this.applyActiveTextureBinding();
+      return Promise.resolve(this.getTextureStatus());
+    }
+    if (this.fluidLoadPromise) {
+      if (!forceProbeFiles || this.fluidForceProbed) {
+        return this.fluidLoadPromise.then(() => this.getTextureStatus());
+      }
+    }
+    if (this.fluidProbeAttempted && (!forceProbeFiles || this.fluidForceProbed)) {
+      return Promise.resolve(this.getTextureStatus());
+    }
+
+    this.fluidLoading = true;
+    this.fluidForceProbed = this.fluidForceProbed || forceProbeFiles;
+    const p = loadSkyFluidTextures(forceProbeFiles)
+      .then((bundle) => {
+        if (this.disposed) {
+          bundle?.dispose();
+          return null;
+        }
+        this.fluidProbeAttempted = true;
+        this.fluidLoading = false;
+        if (bundle) {
+          this.fluidBundle?.dispose();
+          this.fluidBundle = bundle;
+        }
+        this.applyActiveTextureBinding();
+        return bundle;
+      })
+      .catch(() => {
+        this.fluidProbeAttempted = true;
+        this.fluidLoading = false;
+        this.applyActiveTextureBinding();
+        return null;
+      });
+    this.fluidLoadPromise = p;
+    return p.then(() => this.getTextureStatus());
+  }
+
+  /** Instantly switch between procedural (`sky-v3`), Colab fluid (`sky-v4`), and `auto` (zero reload A/B). */
+  public async setSkyTextureMode(mode: SkyTextureMode): Promise<SkyTextureStatus> {
+    this.requestedTextureMode = mode;
+    if (mode === 'procedural') {
+      this.applyActiveTextureBinding();
+      return this.getTextureStatus();
+    }
+    await this.preloadFluidTextures(mode === 'fluid');
+    this.applyActiveTextureBinding();
+    return this.getTextureStatus();
+  }
+
+  public async waitForFluidReady(): Promise<SkyTextureStatus> {
+    if (this.requestedTextureMode === 'procedural') {
+      return this.getTextureStatus();
+    }
+    return this.preloadFluidTextures(this.requestedTextureMode === 'fluid');
+  }
+
+  public getTextureStatus(): SkyTextureStatus {
+    const useFluid = this.activeTextureSource === 'fluid' && this.fluidBundle !== null;
+    const s = this.textures.shapeSize;
+    const d = this.textures.detailSize;
+    return {
+      requestedMode: this.requestedTextureMode,
+      activeSource: useFluid ? 'fluid' : 'procedural',
+      fluidAvailable: this.fluidBundle !== null,
+      fluidLoaded: this.fluidBundle !== null,
+      loading: this.fluidLoading,
+      dims: useFluid && this.fluidBundle
+        ? {
+            shape: this.fluidBundle.dims.shape,
+            detail: this.fluidBundle.dims.detail,
+            weather: this.fluidBundle.dims.weather,
+          }
+        : {
+            shape: [s, s, s],
+            detail: [d, d, d],
+            weather: [512, 512],
+          },
+    };
+  }
+
+  private applyActiveTextureBinding(): void {
+    const wantFluid = this.requestedTextureMode !== 'procedural' && this.fluidBundle !== null;
+    const nextSource: SkyTextureActiveSource = wantFluid ? 'fluid' : 'procedural';
+    const u = this.material.uniforms;
+
+    if (wantFluid && this.fluidBundle) {
+      u.uShapeTex.value = this.fluidBundle.shapeTex;
+      u.uDetailTex.value = this.fluidBundle.detailTex;
+      this.textures.setFluidWeatherBasis(this.fluidBundle.weatherBasisTex);
+    } else {
+      u.uShapeTex.value = this.textures.shapeTex;
+      u.uDetailTex.value = this.textures.detailTex;
+      this.textures.setFluidWeatherBasis(null);
+    }
+
+    if (nextSource !== this.activeTextureSource) {
+      this.activeTextureSource = nextSource;
+      this.onTextureSourceChanged?.(this.getTextureStatus());
+    }
   }
 
   /** Deterministically re-seeds weather map (<0.3 ms GPU pass), street orientation, scale & 3D noise phase */
@@ -373,6 +511,9 @@ export class VolumetricCloudSystem {
   }
 
   public dispose(): void {
+    this.disposed = true;
+    this.fluidBundle?.dispose();
+    this.fluidBundle = null;
     this.mesh.geometry.dispose();
     this.material.dispose();
     this.textures.dispose();
