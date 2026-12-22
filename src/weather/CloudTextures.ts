@@ -495,8 +495,9 @@ void main() {
 }
 `;
 
-// GPU-baked 256x256 mipmapped tileable 20-wave JONSWAP/trochoidal ocean slope+height spectrum (< 0.5 ms GPU, 0.33 MB VRAM).
-// Strictly integer wavevectors (nx, nz) guarantee 100% seamless tiling; hardware mipmaps provide artifact-free distance AA!
+// GPU-baked 512x512 mipmapped tileable 28-wave JONSWAP/trochoidal ocean slope+height spectrum (< 0.8 ms GPU, 1.33 MB VRAM).
+// Strictly integer wavevectors (nx, nz) with |k| >= 2 guarantee 100% seamless tiling with ZERO dominant k=1 tile landmarks;
+// hardware mipmaps provide artifact-free distance AA!
 // Channels: R = slopeX*0.5+0.5, G = slopeZ*0.5+0.5, B = normalized wave height, A = fine crest turbulence (for storm foam)
 const OCEAN_WAVE_2D_BAKE_FRAGMENT = /* glsl */ `
 precision highp float;
@@ -506,17 +507,21 @@ out vec4 fragColor;
 const float TWO_PI = 6.28318530718;
 
 void main() {
-  // 20 strictly periodic integer wavevectors with realistic wind-aligned directional spread (primary along +X)
-  const vec2 K[20] = vec2[20](
-    vec2( 1.0,  0.0), vec2( 1.0,  1.0), vec2( 2.0, -1.0), vec2( 1.0, -2.0),
-    vec2( 3.0,  1.0), vec2( 2.0,  2.0), vec2( 3.0, -2.0), vec2( 4.0,  1.0),
-    vec2( 2.0, -3.0), vec2( 5.0, -1.0), vec2( 4.0,  3.0), vec2( 3.0, -4.0),
-    vec2( 6.0,  2.0), vec2( 5.0, -4.0), vec2( 7.0, -2.0), vec2( 6.0,  5.0),
-    vec2( 8.0, -3.0), vec2( 9.0,  4.0), vec2( 7.0, -7.0), vec2(11.0, -5.0)
+  // 28 strictly periodic integer wavevectors starting at |k| >= 2 (no dominant k=1 landmark per tile!)
+  // Broad organic directional spread eliminates parallel rows while retaining subtle wind-aligned swell character.
+  const vec2 K[28] = vec2[28](
+    vec2( 2.0,  1.0), vec2( 1.0, -2.0), vec2( 2.0, -1.0), vec2( 2.0,  2.0),
+    vec2( 3.0, -1.0), vec2( 1.0,  3.0), vec2( 3.0,  2.0), vec2( 2.0, -3.0),
+    vec2( 4.0,  1.0), vec2( 3.0, -3.0), vec2( 1.0, -4.0), vec2( 4.0, -2.0),
+    vec2( 5.0,  1.0), vec2( 4.0,  3.0), vec2( 3.0, -4.0), vec2( 2.0,  5.0),
+    vec2( 6.0, -2.0), vec2( 5.0,  4.0), vec2( 4.0, -5.0), vec2( 7.0,  2.0),
+    vec2( 6.0, -5.0), vec2( 3.0,  7.0), vec2( 8.0, -3.0), vec2( 7.0,  6.0),
+    vec2( 9.0, -4.0), vec2( 5.0, -9.0), vec2(11.0,  4.0), vec2(10.0, -8.0)
   );
-  const float PH[20] = float[20](
+  const float PH[28] = float[28](
     0.42, 2.17, 4.83, 1.29, 3.65, 5.41, 0.94, 2.88, 4.19, 5.92,
-    1.76, 3.24, 5.08, 0.63, 2.49, 4.55, 1.11, 3.87, 5.73, 2.04
+    1.76, 3.24, 5.08, 0.63, 2.49, 4.55, 1.11, 3.87, 5.73, 2.04,
+    0.78, 3.12, 5.29, 1.64, 4.03, 2.57, 5.61, 0.19
   );
 
   vec2 grad = vec2(0.0);
@@ -524,13 +529,13 @@ void main() {
   float hMax = 0.0;
   float turb = 0.0;
 
-  for (int i = 0; i < 20; i++) {
+  for (int i = 0; i < 28; i++) {
     vec2 kv = K[i];
     float kLen = length(kv);
-    // Directional spreading favors wind axis (+X) while keeping rich organic cross-sea interference
-    float dirBias = 0.58 + 0.42 * abs(kv.x / max(kLen, 1.0));
-    float amp = pow(kLen, -1.48) * dirBias;
-    float sharp = mix(1.05, 0.62, clamp((kLen - 1.0) / 11.0, 0.0, 1.0));
+    // Balanced directional spreading: subtle wind bias along +X without corduroy rows
+    float dirBias = 0.72 + 0.28 * abs(kv.x / max(kLen, 1.0));
+    float amp = pow(kLen, -1.26) * dirBias;
+    float sharp = mix(0.88, 0.56, clamp((kLen - 2.0) / 11.0, 0.0, 1.0));
 
     float phi = dot(kv, vUv) * TWO_PI + PH[i];
     float s = sin(phi);
@@ -541,14 +546,14 @@ void main() {
     hMax += amp;
     // Derivative d(amp * exp(sharp * (sin(phi) - 1))) / d(uv) ~ amp * sharp * e * c * kv
     grad += kv * (amp * sharp * e * c);
-    if (i >= 10) {
-      turb += amp * e * 2.6;
+    if (i >= 14) {
+      turb += amp * e * 2.4;
     }
   }
 
-  float hNorm = clamp((hSum / max(hMax, 1e-4)) * 1.45, 0.0, 1.0);
+  float hNorm = clamp((hSum / max(hMax, 1e-4)) * 1.48, 0.0, 1.0);
   // Normalize slope into signed [-1, 1] with comfortable headroom before encoding into [0, 1]
-  vec2 gEnc = clamp(grad * 0.145 * 0.5 + 0.5, 0.0, 1.0);
+  vec2 gEnc = clamp(grad * 0.125 * 0.5 + 0.5, 0.0, 1.0);
   float tNorm = clamp(turb * 1.35, 0.0, 1.0);
 
   fragColor = vec4(gEnc.x, gEnc.y, hNorm, tNorm);
@@ -662,7 +667,7 @@ function bake3DTextureOnGPU(
 }
 
 function bakeOceanWave2DOnGPU(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
-  const rt = new THREE.WebGLRenderTarget(256, 256, {
+  const rt = new THREE.WebGLRenderTarget(512, 512, {
     format: THREE.RGBAFormat,
     type: THREE.UnsignedByteType,
     minFilter: THREE.LinearMipmapLinearFilter,
