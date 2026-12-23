@@ -1,166 +1,280 @@
 /**
- * Physically-Based Earth Atmosphere, High-Altitude Cirrus & AgX Tone Mapping (GLSL3)
+ * Physical Earth atmosphere for Skyscape (GLSL3), after Bruneton 2008 / Hillaire 2020.
  *
- * 100% analytical / procedural physics — zero neural networks, zero external LUTs, zero extra render passes.
- * Engineered for instant (< 150 ms) ANGLE/D3D11 FXC compilation & < 0.3 ms GPU execution:
- *   - Closed-form analytical Chapman spherical airmass + Ångström wavelength-dependent Mie + exact Ozone chord
- *   - Zero-loop closed-form physical aerial perspective matching the 6-step sky dome 1:1
- *   - Hardware-filtered uWeatherTex Cirrus & mountain ridges (0 fbm2 ALU loops -> instant shader compile!)
- *   - Display-referred Troy Sobotka AgX filmic tone mapper (luminous Golden Hour golds, deep cobalt skies)
+ * Everything that is lit by the sky (dome, clouds, cirrus, ocean, haze) reads the SAME four look-up
+ * textures, so the horizon, the aerial perspective and the cloud light always agree:
+ *   uTransmittanceLut : sun transmittance (altitude, sun zenith angle), includes the Earth's shadow limb
+ *   uMultiScatterLut  : infinite-order multiple scattering of the air itself
+ *   uSkyViewLut       : sky radiance seen from the camera (azimuth relative to the sun, elevation)
+ *   uSkyIrradianceLut : mean sky radiance above [texel 0] and below [texel 1] the cloud layer
  *
- * Units: 1 world unit = 1 kilometer, real Earth curvature R = 6371 km.
+ * Units: 1 = 1 km, R = 6371 km. No hand-painted twilight colours anywhere.
  */
 
-export const PHYSICAL_ATMOSPHERE_GLSL = /* glsl */ `
-const float ATMO_EARTH_R = 6371.0;
+export const ATMOSPHERE_COMMON_GLSL = /* glsl */ `
+const float ATMO_R = 6371.0;
+const float ATMO_H = 100.0;
+const float ATMO_PI = 3.14159265359;
 
-// Physical sea-level atmospheric coefficients (km^-1) — Hillaire (2020) / Bruneton
-const vec3 BETA_RAYLEIGH = vec3(5.802e-3, 13.558e-3, 33.100e-3);
+// Sampled at 640 / 550 / 450 nm rather than the usual 680 / 550 / 440, closer to the sRGB primaries.
+// At 680 nm ozone barely absorbs: it would remove green but no red and turn dusk magenta. At 640 nm the
+// Chappuis band takes both, which is what keeps twilight blue.
+const vec3 BETA_RAYLEIGH = vec3(7.395e-3, 13.558e-3, 30.255e-3);
 const float H_RAYLEIGH = 8.0;
+const float BETA_MIE_SCAT = 3.996e-3;
+const float BETA_MIE_EXT = 4.440e-3;
+const float H_MIE = 1.2;
+const vec3 BETA_OZONE = vec3(1.600e-3, 1.881e-3, 0.170e-3);
 
-// Real Ångström aerosol wavelength selectivity (lambda^-1.3): blue extinguishes faster than red/amber!
-// Gives genuinely warm honey-gold Golden Hour (10 deg) & fiery Dusk (2 deg) while keeping Midday crisp white!
-const vec3 BETA_MIE_SCAT_BASE = vec3(3.85e-3, 4.40e-3, 5.15e-3);
-const vec3 BETA_MIE_EXT_BASE  = vec3(4.10e-3, 5.45e-3, 7.90e-3);
-const float H_MIE = 1.50;
+// Solar irradiance at the top of the atmosphere, shared by the air, clouds, cirrus and ocean
+const vec3 SUN_IRRADIANCE = vec3(20.0);
 
-// Ozone Chappuis absorption band (25 km peak, 15 km half-width):
-// Absorbs green/yellow at twilight -> deep sapphire zenith + clean turquoise-to-gold horizon (ZERO lavender!)
-const vec3 BETA_OZONE = vec3(0.650e-3, 1.881e-3, 0.085e-3);
+uniform sampler2D uTransmittanceLut;
+uniform sampler2D uMultiScatterLut;
+uniform float uTurbidity;
+uniform float uDeckShade;    // 0..1 share of sunlight removed from the air underneath the cloud deck
+uniform float uDeckBaseKm;
 
-// Numerically stable ray-sphere intersection centered at (cam.x, -ATMO_EARTH_R, cam.z)
-vec2 atmoIntersectShell(float camAlt, vec3 rd, float shellAlt) {
-  float b = (ATMO_EARTH_R + camAlt) * rd.y;
-  float c = (camAlt - shellAlt) * (2.0 * ATMO_EARTH_R + camAlt + shellAlt);
+// Ray / sphere of altitude shellAlt, for a ray starting at altitude alt (stable near the ground)
+vec2 atmoIntersectShell(float alt, float mu, float shellAlt) {
+  float b = (ATMO_R + alt) * mu;
+  float c = (alt - shellAlt) * (2.0 * ATMO_R + alt + shellAlt);
   float disc = b * b - c;
   if (disc < 0.0) return vec2(-1.0);
   float s = sqrt(disc);
   return vec2(-b - s, -b + s);
 }
 
-// Analytical Chapman spherical airmass for exponential scale height H on Earth radius R (exact at zenith & horizon!)
-float chapmanAirmass(float mu, float scaleH) {
-  float c0 = sqrt(2.0 * scaleH / (3.14159265359 * ATMO_EARTH_R));
-  float m = max(mu, 0.0);
-  return 1.0 / max(0.5 * (m + sqrt(m * m + 4.0 * c0 * c0)), 1e-4);
+float altitudeAlongRay(float alt, float mu, float t) {
+  float r0 = ATMO_R + alt;
+  return max((2.0 * r0 * mu * t + t * t) / (sqrt(r0 * r0 + 2.0 * r0 * mu * t + t * t) + r0) + alt, 0.0);
 }
 
-// Zero-loop physical solar transmittance through curved Earth Rayleigh + Ångström Mie + Ozone atmosphere!
-vec3 evalSunTransmittance(float altKm, float sunY, float turbidity) {
-  float h = max(altKm, 0.0);
-  float horizonDip = -sqrt(max(0.0, 2.0 * ATMO_EARTH_R * h)) / (ATMO_EARTH_R + h);
-  float limbMask = smoothstep(horizonDip - 0.052, horizonDip + 0.016, sunY);
-  if (limbMask <= 1e-4) return vec3(0.0);
-
-  // At low sun angles (< 20 deg), solar rays skim the dense lower troposphere along the curved Earth limb
-  float hEff = h * mix(0.24, 1.0, smoothstep(0.04, 0.36, sunY));
-  float mu = max(sunY - horizonDip * 0.30, 0.004);
-  float lowSunWarm = 1.0 - smoothstep(0.02, 0.36, sunY);
-  float mieScale = clamp(turbidity * (1.0 + 0.82 * lowSunWarm), 0.72, 4.8);
-
-  float odR = H_RAYLEIGH * exp(-hEff / H_RAYLEIGH) * chapmanAirmass(mu, H_RAYLEIGH) * 1.18;
-  float odM = H_MIE * exp(-hEff / H_MIE) * chapmanAirmass(mu, H_MIE);
-
-  // Exact spherical geometric chord length through the 10..40 km stratospheric Ozone layer
-  float r0 = ATMO_EARTH_R + h;
-  float b = r0 * mu;
-  float c40 = (h - 40.0) * (2.0 * ATMO_EARTH_R + h + 40.0);
-  float c10 = (h - 10.0) * (2.0 * ATMO_EARTH_R + h + 10.0);
-  float t40 = max(-b + sqrt(max(b * b - c40, 0.0)), 0.0);
-  float t10 = (h < 10.0) ? max(-b + sqrt(max(b * b - c10, 0.0)), 0.0) : 0.0;
-  float odO = max(t40 - t10, 0.0) * 0.58;
-
-  vec3 tau =
-    BETA_RAYLEIGH * odR +
-    (BETA_MIE_EXT_BASE * mieScale) * odM +
-    BETA_OZONE * odO;
-  return exp(-tau) * limbMask;
+void airCoefficients(float h, out vec3 sigmaR, out float sigmaM, out vec3 sigmaExt) {
+  float dR = exp(-h / H_RAYLEIGH);
+  float dM = exp(-h / H_MIE) * uTurbidity;
+  float dO = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
+  sigmaR = BETA_RAYLEIGH * dR;
+  sigmaM = BETA_MIE_SCAT * dM;
+  sigmaExt = sigmaR + BETA_MIE_EXT * dM + BETA_OZONE * dO;
 }
 
-float rayleighPhase(float cosTheta) {
-  return 0.05968310366 * (1.0 + cosTheta * cosTheta); // 3 / (16 * pi)
+vec2 transmittanceUv(float alt, float mu) {
+  float H = sqrt(ATMO_H * (2.0 * ATMO_R + ATMO_H));
+  float rho = sqrt(max(alt * (2.0 * ATMO_R + alt), 0.0));
+  float d = atmoIntersectShell(alt, mu, ATMO_H).y;
+  float dMin = ATMO_H - alt;
+  float dMax = rho + H;
+  return vec2(clamp((d - dMin) / max(dMax - dMin, 1e-4), 0.0, 1.0), clamp(rho / H, 0.0, 1.0));
 }
 
-float cornetteShanksPhase(float cosTheta, float g) {
-  float g2 = g * g;
-  float num = 3.0 * (1.0 - g2) * (1.0 + cosTheta * cosTheta);
-  float den = 8.0 * 3.14159265359 * (2.0 + g2) * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5);
-  return num / den;
+// Sun transmittance at altitude alt; fades over the solar disc as the Earth's limb covers it
+vec3 sunTransmittance(float alt, float sunMu) {
+  float h = clamp(alt, 0.0, ATMO_H - 0.01);
+  float limb = -sqrt(h * (2.0 * ATMO_R + h)) / (ATMO_R + h);
+  float disc = smoothstep(limb - 0.0050, limb + 0.0050, sunMu);
+  if (disc <= 0.0) return vec3(0.0);
+  vec2 uv = transmittanceUv(h, max(sunMu, limb + 1e-4));
+  return textureLod(uTransmittanceLut, uv * (vec2(255.0, 63.0) / vec2(256.0, 64.0)) + 0.5 / vec2(256.0, 64.0), 0.0).rgb * disc;
 }
 
-// Shared multi-scattering sky ambient fill (Hillaire 2020)
-vec3 evalMultiScatterFill(float camAlt, vec3 sunDir, float mieScale, float overcast, float storminess) {
-  vec3 sunTZ = evalSunTransmittance(max(camAlt, 1.0), max(sunDir.y, 0.03), mieScale * 0.85);
-  float dayLift = smoothstep(-0.08, 0.24, sunDir.y);
-  float goldenW = smoothstep(-0.02, 0.14, sunDir.y) * (1.0 - smoothstep(0.20, 0.42, sunDir.y));
-  vec3 msSky = mix(
-    vec3(0.020, 0.048, 0.142),
-    vec3(0.17, 0.34, 0.70),
-    dayLift
-  ) * (0.32 + 0.68 * clamp(dot(sunTZ, vec3(0.32, 0.46, 0.22)) * 2.1, 0.0, 1.35));
-  // Warm golden-amber horizon bounce at Golden Hour (pure warm gold, zero purple/lavender!)
-  msSky += vec3(0.32, 0.145, 0.028) * goldenW * (1.0 - overcast * 0.85);
+// Texels are packed around the terminator and near the ground,
+// where a linear axis (3.7 degrees per texel) is too coarse for twilight
+const vec2 MULTI_SCATTER_SIZE = vec2(96.0, 32.0);
 
-  vec3 overcastMs = mix(vec3(0.28, 0.31, 0.36), vec3(0.055, 0.078, 0.118), storminess);
-  return mix(msSky, overcastMs * (0.16 + 0.84 * dayLift), clamp(overcast * 0.84 + storminess * 0.58, 0.0, 0.94));
+vec3 airMultiScatter(float alt, float sunMu) {
+  vec2 uv = vec2(0.5 + 0.5 * sign(sunMu) * sqrt(abs(sunMu)), sqrt(clamp(alt / ATMO_H, 0.0, 1.0)));
+  return textureLod(uMultiScatterLut, (uv * (MULTI_SCATTER_SIZE - 1.0) + 0.5) / MULTI_SCATTER_SIZE, 0.0).rgb;
 }
 
-// ZERO-LOOP closed-form physical aerial perspective along [0, tKm] (matches sky dome 1:1, 0 FXC compile cost!)
-void evalPhysicalAerialPerspective(
-  float camAlt,
-  vec3 rd,
-  float tKm,
-  vec3 sunDir,
-  float turbidity,
-  float overcast,
-  float storminess,
-  out vec3 outInscatter,
-  out vec3 outTransmittance
-) {
-  float d = max(tKm, 0.01);
-  float lowSunWarm = 1.0 - smoothstep(0.02, 0.32, sunDir.y);
-  float mieScale = clamp(turbidity * (1.0 + 0.62 * lowSunWarm + 0.55 * overcast + 0.40 * storminess), 0.75, 4.4);
-  vec3 betaMScat = BETA_MIE_SCAT_BASE * mieScale;
-  vec3 betaMExt = BETA_MIE_EXT_BASE * mieScale;
+float rayleighPhase(float c) {
+  return 0.0596831037 * (1.0 + c * c);
+}
 
-  float r0 = ATMO_EARTH_R + camAlt;
-  float t1 = d * 0.25;
-  float t2 = d * 0.75;
-  float h1 = max(sqrt(r0 * r0 + t1 * t1 + 2.0 * r0 * rd.y * t1) - ATMO_EARTH_R, 0.0);
-  float h2 = max(sqrt(r0 * r0 + t2 * t2 + 2.0 * r0 * rd.y * t2) - ATMO_EARTH_R, 0.0);
+float miePhase(float c) {
+  const float g = 0.80;
+  const float k = 3.0 / (8.0 * ATMO_PI) * (1.0 - g * g) / (2.0 + g * g);
+  return k * (1.0 + c * c) / pow(max(1.0 + g * g - 2.0 * g * c, 1e-4), 1.5);
+}
 
-  float densR = 0.5 * (exp(-h1 / H_RAYLEIGH) + exp(-h2 / H_RAYLEIGH));
-  float densM = 0.5 * (exp(-h1 / H_MIE) + exp(-h2 / H_MIE));
-  float densO = 0.5 * (max(0.0, 1.0 - abs(h1 - 25.0) / 15.0) + max(0.0, 1.0 - abs(h2 - 25.0) / 15.0));
+// Sunlight reaching the air: cut underneath a closed deck, untouched above it
+float airSunlit(float h) {
+  return 1.0 - uDeckShade * (1.0 - smoothstep(uDeckBaseKm - 0.3, uDeckBaseKm + 1.4, h));
+}
 
-  vec3 sigmaR = BETA_RAYLEIGH * densR;
-  vec3 sigmaM = betaMScat * densM;
-  vec3 sigmaExt = sigmaR + betaMExt * densM + BETA_OZONE * densO;
+// Under a deck the air is lit by grey cloud light instead of blue sky
+vec3 underDeckTint(vec3 ms, float lit) {
+  float grey = dot(ms, vec3(0.45, 0.40, 0.15));
+  return mix(grey * 0.62 * vec3(0.94, 1.03, 1.0), ms, lit);
+}
 
-  float cosTheta = dot(rd, sunDir);
-  float phaseR = rayleighPhase(cosTheta);
-  float phaseM = mix(cornetteShanksPhase(cosTheta, 0.76), cornetteShanksPhase(cosTheta, 0.88), 0.28);
-
-  float sunVis = smoothstep(-0.10, 0.02, sunDir.y);
-  vec3 solarIrradiance = vec3(20.5, 19.6, 18.4) * (1.0 - overcast * 0.52) * (1.0 - storminess * 0.40);
-  vec3 sunT = evalSunTransmittance(0.5 * (h1 + h2), sunDir.y, mieScale);
-  vec3 msSkyColor = evalMultiScatterFill(camAlt, sunDir, mieScale, overcast, storminess);
-
-  vec3 S = solarIrradiance * sunT * (sigmaR * phaseR + sigmaM * phaseM) * sunVis + msSkyColor * (sigmaR * 1.08 + sigmaM * 0.65);
-  vec3 trans = exp(-sigmaExt * d);
-  vec3 scatter = (S - S * trans) / max(sigmaExt, vec3(1e-6));
-
-  float weatherHaze = clamp(overcast * 0.78 + storminess * 0.48, 0.0, 0.92);
-  if (weatherHaze > 0.01) {
-    float lum = dot(scatter, vec3(0.2126, 0.7152, 0.0722));
-    vec3 slateTint = mix(vec3(0.94, 0.97, 1.02), vec3(0.62, 0.72, 0.88), storminess);
-    scatter = mix(scatter, vec3(lum) * slateTint * mix(1.0, 0.64, storminess), weatherHaze * 0.76);
+// In-scattering + transmittance of the air on [0, dist]. steps is a compile-time constant at call sites.
+void integrateAir(float alt, float mu, float cosSun, float sunMu0, float dist, int steps, out vec3 inscatter, out vec3 trans) {
+  inscatter = vec3(0.0);
+  trans = vec3(1.0);
+  float phR = rayleighPhase(cosSun);
+  float phM = miePhase(cosSun);
+  float r0 = ATMO_R + alt;
+  float prevT = 0.0;
+  for (int i = 0; i < steps; i++) {
+    float u = (float(i) + 1.0) / float(steps);
+    float nextT = dist * u * u;
+    float ds = nextT - prevT;
+    float tm = prevT + 0.5 * ds;
+    prevT = nextT;
+    float h = altitudeAlongRay(alt, mu, tm);
+    // Local sun zenith angle rotates as the ray travels around the Earth
+    float sunMu = clamp((r0 * sunMu0 + tm * cosSun) / (ATMO_R + h), -1.0, 1.0);
+    vec3 sR; float sM; vec3 sE;
+    airCoefficients(h, sR, sM, sE);
+    float lit = airSunlit(h);
+    vec3 S = sunTransmittance(h, sunMu) * lit * (sR * phR + sM * phM)
+           + underDeckTint(airMultiScatter(h, sunMu), lit) * (sR + sM);
+    S *= SUN_IRRADIANCE;
+    vec3 stepT = exp(-sE * ds);
+    inscatter += trans * (S - S * stepT) / max(sE, vec3(1e-7));
+    trans *= stepT;
   }
-
-  outInscatter = max(scatter, vec3(0.0));
-  outTransmittance = clamp(trans, vec3(0.0), vec3(1.0));
 }
 
+float horizonMu(float alt) {
+  return -sqrt(max(alt * (2.0 * ATMO_R + alt), 0.0)) / (ATMO_R + alt);
+}
+`;
+
+/** Sky-view look-up (dome radiance without the solar disc). Needs ATMOSPHERE_COMMON_GLSL. */
+export const SKY_VIEW_GLSL = /* glsl */ `
+const vec2 SKY_VIEW_SIZE = vec2(192.0, 160.0);
+
+vec2 skyViewUv(vec3 rd, vec3 sunDir, float alt) {
+  float horizon = asin(clamp(horizonMu(alt), -1.0, 1.0));
+  float el = asin(clamp(rd.y, -1.0, 1.0)) - horizon;
+  float span = el >= 0.0 ? 0.5 * ATMO_PI - horizon : 0.5 * ATMO_PI + horizon;
+  float v = 0.5 + 0.5 * sign(el) * sqrt(clamp(abs(el) / span, 0.0, 1.0));
+  vec2 a = rd.xz / max(length(rd.xz), 1e-5);
+  vec2 b = sunDir.xz / max(length(sunDir.xz), 1e-5);
+  float u = acos(clamp(dot(a, b), -1.0, 1.0)) / ATMO_PI;
+  return (vec2(u, v) * (SKY_VIEW_SIZE - 1.0) + 0.5) / SKY_VIEW_SIZE;
+}
+`;
+
+const LUT_HEAD = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+`;
+
+export const TRANSMITTANCE_LUT_FRAGMENT = /* glsl */ `${LUT_HEAD}
+${ATMOSPHERE_COMMON_GLSL}
+void main() {
+  vec2 uv = clamp((vUv * vec2(256.0, 64.0) - 0.5) / vec2(255.0, 63.0), 0.0, 1.0);
+  float H = sqrt(ATMO_H * (2.0 * ATMO_R + ATMO_H));
+  float rho = H * uv.y;
+  float alt = rho * rho / (sqrt(rho * rho + ATMO_R * ATMO_R) + ATMO_R);
+  float dMin = ATMO_H - alt;
+  float d = dMin + uv.x * (rho + H - dMin);
+  float mu = d > 1e-4 ? clamp((H * H - rho * rho - d * d) / (2.0 * (ATMO_R + alt) * d), -1.0, 1.0) : 1.0;
+  vec3 od = vec3(0.0);
+  for (int i = 0; i < 64; i++) {
+    float h = altitudeAlongRay(alt, mu, d * (float(i) + 0.5) / 64.0);
+    vec3 sR; float sM; vec3 sE;
+    airCoefficients(h, sR, sM, sE);
+    od += sE;
+  }
+  fragColor = vec4(exp(-od * d / 64.0), 1.0);
+}
+`;
+
+export const MULTI_SCATTER_LUT_FRAGMENT = /* glsl */ `${LUT_HEAD}
+${ATMOSPHERE_COMMON_GLSL}
+void main() {
+  vec2 uv = clamp((vUv * MULTI_SCATTER_SIZE - 0.5) / (MULTI_SCATTER_SIZE - 1.0), 0.0, 1.0);
+  float s = uv.x * 2.0 - 1.0;
+  float sunMu0 = s * abs(s);
+  float alt = max(uv.y * uv.y * ATMO_H, 0.01);
+  vec3 sunDir = vec3(sqrt(max(1.0 - sunMu0 * sunMu0, 0.0)), sunMu0, 0.0);
+  vec3 L2 = vec3(0.0);
+  vec3 fms = vec3(0.0);
+  for (int i = 0; i < 64; i++) {
+    float mu = 1.0 - 2.0 * (float(i) + 0.5) / 64.0;
+    float phi = float(i) * 2.39996323;
+    vec3 rd = vec3(sqrt(1.0 - mu * mu) * cos(phi), mu, sqrt(1.0 - mu * mu) * sin(phi));
+    vec2 ground = atmoIntersectShell(alt, mu, 0.0);
+    bool hit = ground.x > 0.0;
+    float dist = hit ? ground.x : atmoIntersectShell(alt, mu, ATMO_H).y;
+    float ds = dist / 20.0;
+    vec3 tr = vec3(1.0);
+    for (int j = 0; j < 20; j++) {
+      float t = (float(j) + 0.5) * ds;
+      float h = altitudeAlongRay(alt, mu, t);
+      float sunMu = clamp(((ATMO_R + alt) * sunMu0 + t * dot(rd, sunDir)) / (ATMO_R + h), -1.0, 1.0);
+      vec3 sR; float sM; vec3 sE;
+      airCoefficients(h, sR, sM, sE);
+      vec3 stepT = exp(-sE * ds);
+      vec3 w = tr * (1.0 - stepT) / max(sE, vec3(1e-7)) * (sR + sM);
+      L2 += w * sunTransmittance(h, sunMu) / (4.0 * ATMO_PI);
+      fms += w;
+      tr *= stepT;
+    }
+    if (hit) {
+      float sunMu = ((ATMO_R + alt) * sunMu0 + dist * dot(rd, sunDir)) / ATMO_R;
+      L2 += tr * sunTransmittance(0.0, sunMu) * max(sunMu, 0.0) * 0.07 / ATMO_PI;
+    }
+  }
+  fragColor = vec4((L2 / 64.0) / max(1.0 - fms / 64.0, vec3(0.05)), 1.0);
+}
+`;
+
+export const SKY_VIEW_LUT_FRAGMENT = /* glsl */ `${LUT_HEAD}
+${ATMOSPHERE_COMMON_GLSL}
+${SKY_VIEW_GLSL}
+uniform float uCamAlt;
+uniform float uSunMu;
+void main() {
+  vec2 uv = clamp((vUv * SKY_VIEW_SIZE - 0.5) / (SKY_VIEW_SIZE - 1.0), 0.0, 1.0);
+  float horizon = asin(clamp(horizonMu(uCamAlt), -1.0, 1.0));
+  float s = uv.y * 2.0 - 1.0;
+  float el = horizon + sign(s) * s * s * (s >= 0.0 ? 0.5 * ATMO_PI - horizon : 0.5 * ATMO_PI + horizon);
+  float mu = sin(el);
+  float cosSun = cos(el) * sqrt(max(1.0 - uSunMu * uSunMu, 0.0)) * cos(uv.x * ATMO_PI) + mu * uSunMu;
+  float ground = atmoIntersectShell(uCamAlt, mu, 0.0).x;
+  float dist = (s < 0.0 && ground > 0.0) ? ground : atmoIntersectShell(uCamAlt, mu, ATMO_H).y;
+  vec3 L; vec3 tr;
+  integrateAir(uCamAlt, mu, cosSun, uSunMu, dist, 40, L, tr);
+  fragColor = vec4(L, 1.0);
+}
+`;
+
+// Texel 0: mean radiance of the sky above the layer. Texel 1: mean radiance coming up from below it.
+export const SKY_IRRADIANCE_LUT_FRAGMENT = /* glsl */ `${LUT_HEAD}
+${ATMOSPHERE_COMMON_GLSL}
+uniform float uSunMu;
+uniform float uLayerAlt;
+void main() {
+  bool up = vUv.x < 0.5;
+  float alt = up ? uLayerAlt : max(uDeckBaseKm - 0.2, 0.3);
+  vec3 sunDir = vec3(sqrt(max(1.0 - uSunMu * uSunMu, 0.0)), uSunMu, 0.0);
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 48; i++) {
+    float m = (float(i) + 0.5) / 48.0;
+    float phi = float(i) * 2.39996323;
+    float mu = up ? m : -m;
+    vec3 rd = vec3(sqrt(1.0 - m * m) * cos(phi), mu, sqrt(1.0 - m * m) * sin(phi));
+    float ground = atmoIntersectShell(alt, mu, 0.0).x;
+    bool hit = ground > 0.0;
+    vec3 L; vec3 tr;
+    integrateAir(alt, mu, dot(rd, sunDir), uSunMu, hit ? ground : atmoIntersectShell(alt, mu, ATMO_H).y, 24, L, tr);
+    if (hit) {
+      // Diffuse ocean albedo
+      L += tr * SUN_IRRADIANCE * sunTransmittance(0.0, uSunMu) * max(uSunMu, 0.0) * airSunlit(0.0) * 0.06 / ATMO_PI;
+    }
+    sum += L;
+  }
+  fragColor = vec4(sum / 48.0, 1.0);
+}
+`;
+
+export const AGX_GLSL = /* glsl */ `
 // --- Display-Referred AgX Filmic Tone Mapping (Troy Sobotka / Benjamin Wrensch) ---
 // Outputs final display sRGB directly (DO NOT apply extra pow(1/2.2) after calling agxToneMapSRGB!).
 vec3 agxDefaultContrastApprox(vec3 x) {
@@ -197,249 +311,13 @@ vec3 agxToneMapSRGB(vec3 val) {
   v = (v - minEv) / (maxEv - minEv);
   v = agxDefaultContrastApprox(v);
 
-  // Clean photographic "Punchy" look: rich sky cobalt, warm sunset golds, crisp shadow depth
+  // Restrained photographic look: enough contrast for cloud relief, no neon twilight
   const vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
-  v = pow(max(v, vec3(0.0)), vec3(1.13));
+  v = pow(max(v, vec3(0.0)), vec3(1.22));
   float luma = dot(v, lumaW);
-  v = mix(vec3(luma), v, 1.20);
+  v = mix(vec3(luma), v, 1.10);
 
   v = agxMatInv * v;
   return clamp(v, 0.0, 1.0);
-}
-`;
-
-/**
- * Sky Dome 6-Step Integrator + Hardware-Sampled High-Altitude Cirrus (9.6 km) & Ridge Helper
- * Included ONLY in COMPOSITE_FRAGMENT_SHADER (keeps cloud raymarchers lean & instant-compiling!)
- */
-export const COMPOSITE_SKY_AND_CIRRUS_GLSL = /* glsl */ `
-// Full physical sky dome radiance (6-step quadratic integration calling zero-loop Chapman transmittance)
-vec3 evalPhysicalSkyDomeHDR(
-  float camAlt,
-  vec3 rd,
-  vec3 sunDir,
-  float turbidity,
-  float overcast,
-  float storminess,
-  bool includeSunDisc,
-  float linearHdrExport
-) {
-  vec2 hitAtmo = atmoIntersectShell(camAlt, rd, 100.0);
-  vec2 hitEarth = atmoIntersectShell(camAlt, rd, 0.0);
-  float distKm = hitAtmo.y > 0.0 ? hitAtmo.y : 400.0;
-  if (hitEarth.x > 0.0 && hitEarth.x < distKm) {
-    distKm = hitEarth.x;
-  }
-
-  float lowSunWarm = 1.0 - smoothstep(0.02, 0.32, sunDir.y);
-  float mieScale = clamp(turbidity * (1.0 + 0.62 * lowSunWarm + 0.55 * overcast + 0.40 * storminess), 0.75, 4.4);
-  vec3 betaMScat = BETA_MIE_SCAT_BASE * mieScale;
-  vec3 betaMExt = BETA_MIE_EXT_BASE * mieScale;
-
-  float cosTheta = dot(rd, sunDir);
-  float phaseR = rayleighPhase(cosTheta);
-  float phaseM = mix(
-    cornetteShanksPhase(cosTheta, 0.76),
-    cornetteShanksPhase(cosTheta, 0.88),
-    0.28
-  );
-
-  float sunVis = smoothstep(-0.10, 0.02, sunDir.y);
-  vec3 solarIrradiance = vec3(20.5, 19.6, 18.4) * (1.0 - overcast * 0.52) * (1.0 - storminess * 0.40);
-  vec3 msSkyColor = evalMultiScatterFill(camAlt, sunDir, mieScale, overcast, storminess);
-
-  vec3 scatter = vec3(0.0);
-  vec3 trans = vec3(1.0);
-
-  float r0 = ATMO_EARTH_R + camAlt;
-  float prevT = 0.0;
-  const int SKY_STEPS = 6;
-  const float INV_STEPS = 1.0 / 6.0;
-
-  for (int i = 0; i < SKY_STEPS; i++) {
-    float u1 = float(i + 1) * INV_STEPS;
-    float nextT = distKm * (u1 * u1);
-    float midT = 0.5 * (prevT + nextT);
-    float ds = nextT - prevT;
-    prevT = nextT;
-
-    float h = sqrt(r0 * r0 + midT * midT + 2.0 * r0 * rd.y * midT) - ATMO_EARTH_R;
-    h = max(h, 0.0);
-
-    float densR = exp(-h / H_RAYLEIGH);
-    float densM = exp(-h / H_MIE);
-    float densO = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
-
-    vec3 sigmaR = BETA_RAYLEIGH * densR;
-    vec3 sigmaM = betaMScat * densM;
-    vec3 sigmaExt = sigmaR + betaMExt * densM + BETA_OZONE * densO;
-
-    vec3 sunT = evalSunTransmittance(h, sunDir.y, mieScale);
-
-    vec3 inScatSingle = solarIrradiance * sunT * (sigmaR * phaseR + sigmaM * phaseM) * sunVis;
-    vec3 inScatMulti = msSkyColor * (sigmaR * 1.08 + sigmaM * 0.65);
-    vec3 S = inScatSingle + inScatMulti;
-
-    vec3 stepTrans = exp(-sigmaExt * ds);
-    vec3 stepInt = (S - S * stepTrans) / max(sigmaExt, vec3(1e-6));
-    scatter += trans * stepInt;
-    trans *= stepTrans;
-  }
-
-  // Deep twilight / Blue Hour residual
-  float blueHourFactor = smoothstep(-0.14, -0.02, sunDir.y) * (1.0 - smoothstep(-0.01, 0.08, sunDir.y));
-  if (blueHourFactor > 0.005) {
-    float hWeight = clamp(1.0 - max(rd.y, 0.0) * 1.8, 0.0, 1.0);
-    vec3 twilightGlow = mix(vec3(0.006, 0.018, 0.058), vec3(0.055, 0.068, 0.125), hWeight * hWeight);
-    scatter += twilightGlow * (1.0 - trans) * blueHourFactor * (1.0 - overcast * 0.55);
-  }
-
-  // Overcast & storm atmospheric haze convergence
-  float weatherHaze = clamp(overcast * 0.78 + storminess * 0.48, 0.0, 0.92);
-  if (weatherHaze > 0.01) {
-    float lum = dot(scatter, vec3(0.2126, 0.7152, 0.0722));
-    vec3 slateTint = mix(vec3(0.94, 0.97, 1.02), vec3(0.62, 0.72, 0.88), storminess);
-    scatter = mix(scatter, vec3(lum) * slateTint * mix(1.0, 0.64, storminess), weatherHaze * 0.76);
-  }
-
-  // Crisp physically-sized solar disc (~0.38 deg angular radius) + warm Mie aureole
-  if (includeSunDisc && hitEarth.x < 0.0) {
-    float discVis = (1.0 - overcast * 0.90) * (1.0 - storminess * 0.58) * smoothstep(-0.035, 0.015, sunDir.y);
-    if (discVis > 0.002 && cosTheta > 0.65) {
-      vec3 sunT = evalSunTransmittance(camAlt, sunDir.y, mieScale);
-      float disc = smoothstep(0.99991, 0.999972, cosTheta);
-      float discPeak = mix(28.0, 72.0, linearHdrExport);
-      float coronaGate = smoothstep(0.65, 0.80, cosTheta);
-      float corona =
-        pow(max(cosTheta, 0.0), 420.0) * 1.65 +
-        pow(max(cosTheta, 0.0), 36.0) * 0.22 * coronaGate;
-      scatter += sunT * (disc * discPeak + corona) * discVis;
-    }
-  }
-
-  return max(scatter, vec3(0.0));
-}
-
-// Lightweight 2-octave smooth noise for silky cirrus filaments & smooth alpine mountain ridges (zero Voronoi marbling!)
-float fbm2Fast(vec2 p) {
-  const mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  float v = 0.62 * noise2(p);
-  p = rot * p * 2.12 + vec2(4.1, 2.3);
-  v += 0.38 * noise2(p);
-  return v;
-}
-
-// Organic wind-sheared high-altitude cirrus uncinus / fibratus (ice crystals at 9.6 km curved-Earth shell)
-vec4 evalHighAltitudeCirrusHDR(
-  float camAlt,
-  vec3 rd,
-  vec3 sunDir,
-  float turbidity,
-  float overcast,
-  float storminess,
-  float cirrusAmount,
-  vec2 windOffset,
-  vec2 seedOffset,
-  vec2 seedRot
-) {
-  if (cirrusAmount <= 0.005) return vec4(0.0);
-  float visWeight = cirrusAmount * (1.0 - overcast * 0.88) * (1.0 - storminess * 0.70);
-  if (visWeight <= 0.01) return vec4(0.0);
-
-  const float CIRRUS_ALT = 9.6;
-  vec2 hit = atmoIntersectShell(camAlt, rd, CIRRUS_ALT);
-  float tHit = (camAlt < CIRRUS_ALT) ? hit.y : hit.x;
-  if (tHit <= 0.5 || tHit > 320.0) return vec4(0.0);
-  if (rd.y < 0.0) {
-    vec2 hitEarth = atmoIntersectShell(camAlt, rd, 0.0);
-    if (hitEarth.x > 0.0 && hitEarth.x < tHit) return vec4(0.0);
-  }
-
-  vec3 p = cameraPosition + rd * tHit;
-  mat2 sRot = mat2(seedRot.x, -seedRot.y, seedRot.y, seedRot.x);
-  vec2 cXZ = sRot * (p.xz + windOffset * 1.45 + seedOffset * 0.65);
-
-  // Graceful curving jet-stream warp (silky, never Voronoi-marbled, never straight parallel stripes!)
-  vec2 macroQ = cXZ * 0.012;
-  vec2 curlWarp = vec2(
-    fbm2Fast(macroQ + vec2(3.1, -1.7)) - 0.5,
-    fbm2Fast(macroQ + vec2(-2.4, 4.3)) - 0.5
-  );
-  vec2 warpedXZ = cXZ + curlWarp * 34.0;
-
-  // Patchy synoptic cirrus veil (leaves 65-75% clean open sapphire sky!)
-  float bandEnv = fbm2Fast(warpedXZ * 0.012 + vec2(1.9, -3.4));
-  float bandMask = smoothstep(0.47, 0.79, bandEnv);
-  if (bandMask <= 0.005) return vec4(0.0);
-
-  // Delicate mares' tail / fibratus ice-crystal filaments
-  vec2 streakP = warpedXZ * vec2(0.022, 0.064) + curlWarp * 1.9;
-  float f1 = fbm2Fast(streakP + vec2(5.2, 1.3));
-  float f2 = fbm2Fast(streakP * vec2(1.9, 2.8) + vec2(-1.8, 6.4));
-  float ridge = 1.0 - abs(f1 * 2.0 - 1.0);
-  float wisps = smoothstep(0.48, 0.90, ridge * 0.54 + f2 * 0.46);
-
-  float distFade = 1.0 - smoothstep(115.0, 290.0, tHit);
-  float zenithFade = smoothstep(0.024, 0.16, abs(rd.y));
-  float opticalDepth = wisps * bandMask * distFade * zenithFade * visWeight * 0.42;
-  if (opticalDepth <= 0.002) return vec4(0.0);
-
-  float alpha = 1.0 - exp(-opticalDepth * 1.25);
-
-  // Physical lighting at 9.6 km: catches glowing warm gold/apricot/rose sunset light even after lower clouds darken!
-  vec3 sunT = evalSunTransmittance(CIRRUS_ALT, sunDir.y, turbidity * 0.92);
-  float cosSun = dot(rd, sunDir);
-  float phaseIce = 0.24 + 1.08 * cornetteShanksPhase(cosSun, 0.72) + 0.30 * exp(-pow((cosSun - 0.927) * 18.0, 2.0));
-  float sunVis = smoothstep(-0.095, 0.01, sunDir.y);
-
-  float dayLift = smoothstep(-0.08, 0.20, sunDir.y);
-  vec3 skyAmb = mix(vec3(0.020, 0.048, 0.13), vec3(0.22, 0.36, 0.68), dayLift);
-  vec3 cirrusLit = sunT * vec3(5.8, 5.4, 5.0) * phaseIce * sunVis + skyAmb * (0.40 + 0.60 * dayLift);
-
-  vec3 inScat;
-  vec3 aerTrans;
-  evalPhysicalAerialPerspective(camAlt, rd, tHit, sunDir, turbidity, overcast, storminess, inScat, aerTrans);
-  vec3 finalCol = cirrusLit * aerTrans + inScat;
-
-  return vec4(max(finalCol, vec3(0.0)), clamp(alpha, 0.0, 0.68));
-}
-
-// Lightweight analytical sky dome reflection for ocean Fresnel (0 extra Chapman/Ozone inlines -> instant FXC compile!)
-vec3 evalOceanSkyReflectionHDR(
-  vec3 reflDir,
-  vec3 sunDir,
-  vec3 sunTrans,
-  vec3 skyAmb,
-  float overcast,
-  float storminess
-) {
-  float y = max(reflDir.y, 0.008);
-  float sunY = sunDir.y;
-  float dayLift = smoothstep(-0.08, 0.24, sunY);
-  float goldenW = smoothstep(-0.04, 0.14, sunY) * (1.0 - smoothstep(0.18, 0.40, sunY));
-  float duskW = smoothstep(-0.08, 0.01, sunY) * (1.0 - smoothstep(0.03, 0.12, sunY));
-  float weatherCover = clamp(overcast * 0.85 + storminess * 0.65, 0.0, 0.94);
-
-  // Rich cobalt/azure zenith -> crisp luminous cool-blue horizon (never uniform sandy beige across 360 deg!)
-  vec3 zenith = mix(vec3(0.010, 0.026, 0.085), vec3(0.058, 0.195, 0.56), dayLift);
-  zenith = mix(zenith, vec3(0.035, 0.105, 0.34), goldenW * 0.55);
-  zenith = mix(zenith, skyAmb * mix(1.02, 0.68, storminess), weatherCover);
-
-  vec3 horizBase = mix(vec3(0.038, 0.062, 0.145), vec3(0.36, 0.54, 0.78), dayLift);
-  horizBase = mix(horizBase, vec3(0.44, 0.50, 0.62), goldenW * 0.45);
-  horizBase = mix(horizBase, vec3(0.36, 0.24, 0.20), duskW * 0.62);
-  horizBase = mix(horizBase, skyAmb * mix(1.38, 0.96, storminess), weatherCover);
-
-  float horizCurve = pow(1.0 - clamp(y, 0.0, 1.0), mix(4.6, 2.4, overcast));
-  vec3 sky = mix(zenith, horizBase, horizCurve);
-
-  // Directional Mie warm golden/amber glow strictly toward the sun azimuth (matches physical sky dome!)
-  float cosSun = max(dot(reflDir, sunDir), 0.0);
-  float sunVis = (1.0 - overcast * 0.86) * (1.0 - storminess * 0.58) * smoothstep(-0.06, 0.03, sunY);
-  float mieGlow = pow(cosSun, 3.2) * (0.34 + 0.55 * (goldenW + duskW)) + pow(cosSun, 22.0) * 0.65;
-  vec3 warmTint = mix(sunTrans * vec3(2.1, 1.9, 1.7), vec3(1.48, 0.56, 0.18), clamp(goldenW * 0.45 + duskW * 0.85, 0.0, 1.0));
-  sky += warmTint * mieGlow * exp(-y * 3.6) * sunVis;
-
-  return max(sky, vec3(0.0));
 }
 `;

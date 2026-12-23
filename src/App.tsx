@@ -539,7 +539,7 @@ function App() {
             };
           });
         },
-        waitForReady: () => engine.waitForHeroClouds(),
+        waitForReady: () => engine.waitForSkyReady(),
         setHudVisible: (visible: boolean) => {
           setHudVisible(visible);
         },

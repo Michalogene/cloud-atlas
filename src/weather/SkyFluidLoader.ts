@@ -42,11 +42,9 @@ export interface DecodedSFV4 {
 }
 
 export interface SkyFluidTextureBundle {
-  shapeTex: THREE.Data3DTexture;
   detailTex: THREE.Data3DTexture;
   weatherBasisTex: THREE.DataTexture | null;
   dims: {
-    shape: [number, number, number];
     detail: [number, number, number];
     weather: [number, number] | null;
   };
@@ -68,7 +66,6 @@ export interface SkyTextureStatus {
 }
 
 const DEFAULT_MANIFEST_URL = './sky-fluid/manifest.json';
-const DEFAULT_SHAPE_URL = './sky-fluid/sky_shape_fluid.bin.gz';
 const DEFAULT_DETAIL_URL = './sky-fluid/sky_detail_fluid.bin.gz';
 const DEFAULT_WEATHER_URL = './sky-fluid/sky_weather_fluid.bin.gz';
 
@@ -358,7 +355,8 @@ function makePeriodicRGBA3DTexture(decoded: DecodedSFV4): THREE.Data3DTexture {
   tex.format = THREE.RGBAFormat;
   tex.type = THREE.UnsignedByteType;
   tex.internalFormat = 'RGBA8';
-  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -408,29 +406,24 @@ export async function loadSkyFluidTextures(
     return null;
   }
 
-  const shapeUrl = manifest?.files?.shape ?? DEFAULT_SHAPE_URL;
   const detailUrl = manifest?.files?.detail ?? DEFAULT_DETAIL_URL;
   const weatherUrl = manifest?.files?.weather ?? DEFAULT_WEATHER_URL;
 
   try {
-    const [shapeRaw, detailRaw, weatherRaw] = await Promise.all([
-      fetchAndDecompressBytes(shapeUrl),
+    const [detailRaw, weatherRaw] = await Promise.all([
       fetchAndDecompressBytes(detailUrl),
       fetchAndDecompressBytes(weatherUrl).catch(() => null),
     ]);
 
-    const [shapeDecoded, detailDecoded, weatherDecoded] = await Promise.all([
-      decodeSFV4BufferAsync(shapeRaw),
+    const [detailDecoded, weatherDecoded] = await Promise.all([
       decodeSFV4BufferAsync(detailRaw),
       weatherRaw ? decodeSFV4BufferAsync(weatherRaw) : Promise.resolve(null),
     ]);
 
-    if (shapeDecoded.dims[2] < 2 || detailDecoded.dims[2] < 2) {
-      throw new Error('Expected 3D volumes for shape and detail fluid textures');
+    if (detailDecoded.dims[2] < 2) {
+      throw new Error('Expected a 3D volume for the detail fluid texture');
     }
 
-    const shapeTex = makePeriodicRGBA3DTexture(shapeDecoded);
-    await yieldFrame();
     const detailTex = makePeriodicRGBA3DTexture(detailDecoded);
     await yieldFrame();
     const weatherBasisTex =
@@ -438,24 +431,20 @@ export async function loadSkyFluidTextures(
         ? makePeriodicRGBA2DTexture(weatherDecoded)
         : null;
 
-    const shapeBytes = shapeDecoded.dims[0] * shapeDecoded.dims[1] * shapeDecoded.dims[2] * 4;
     const detailBytes = detailDecoded.dims[0] * detailDecoded.dims[1] * detailDecoded.dims[2] * 4;
     const weatherBytes = weatherDecoded
       ? Math.round(weatherDecoded.dims[0] * weatherDecoded.dims[1] * 4 * 1.333)
       : 0;
 
     return {
-      shapeTex,
       detailTex,
       weatherBasisTex,
       dims: {
-        shape: shapeDecoded.dims,
         detail: detailDecoded.dims,
         weather: weatherDecoded ? [weatherDecoded.dims[0], weatherDecoded.dims[1]] : null,
       },
-      vramBytes: shapeBytes + detailBytes + weatherBytes,
+      vramBytes: Math.round(detailBytes * 1.143) + weatherBytes,
       dispose: () => {
-        shapeTex.dispose();
         detailTex.dispose();
         weatherBasisTex?.dispose();
       },

@@ -5,10 +5,13 @@ import * as THREE from 'three';
  * Zero React/DOM dependencies — reusable in any Three.js / WebGL2 engine.
  *
  * Generates once at boot (< 25 ms on GPU):
- *  - Desktop: 128³ shapeTex + 64³ detailTex + 512² weatherTex (~10 MB VRAM)
- *  - Mobile / Compact: 96³ shapeTex + 48³ detailTex + 512² weatherTex (~4.8 MB VRAM)
+ *  - Desktop: 128³ shapeTex + 64³ detailTex + 1024² weatherTex + 1024² cirrusTex, all mipmapped (~29 MB VRAM)
+ *  - Mobile / Compact: 96³ shapeTex + 48³ detailTex + 1024² weatherTex + 512² cirrusTex, all mipmapped (~17 MB VRAM)
  *  - Instant GPU weather map re-bake (< 0.3 ms) per seed for genuinely distinct sky formations.
  */
+
+export const WEATHER_SIZE = 1024;
+export const WEATHER_GRID = 128;
 
 const BAKE_VERTEX_SHADER = /* glsl */ `
 out vec2 vUv;
@@ -177,7 +180,8 @@ vec2 voronoi2D(vec2 p, float period) {
 }
 `;
 
-// Packs a 3D volume (size^3) into a 2D tiled grid of (cols x rows) slices in ONE single draw call
+// Packs a 3D volume (size^3) into a 2D tiled grid of (cols x rows) slices in ONE single draw call.
+// RGB = three octaves of rounded billows (convective lobes), A = smooth Perlin field.
 const SHAPE_3D_BAKE_FRAGMENT = /* glsl */ `
 precision highp float;
 in vec2 vUv;
@@ -189,6 +193,27 @@ uniform float uRows;
 
 ${PERIODIC_NOISE_GLSL}
 
+// Union of spheres with random radii: round crowns, sharp creases, no popcorn regularity
+float billow3D(vec3 p, float period) {
+  vec3 gp = p * period;
+  vec3 id = floor(gp);
+  vec3 fd = fract(gp);
+  float best = 0.0;
+  for (int dz = -1; dz <= 1; dz++) {
+    for (int dy = -1; dy <= 1; dy++) {
+      for (int dx = -1; dx <= 1; dx++) {
+        vec3 off = vec3(float(dx), float(dy), float(dz));
+        vec3 cell = mod(id + off, period);
+        vec3 h = hash33(cell);
+        vec3 d = off + 0.1 + 0.8 * h - fd;
+        float r = mix(0.62, 1.05, fract(h.x * 7.13 + h.y * 3.71));
+        best = max(best, (1.0 - dot(d, d) / (r * r)) * mix(0.72, 1.0, r));
+      }
+    }
+  }
+  return best;
+}
+
 void main() {
   vec2 gridCoord = vUv * vec2(uCols, uRows);
   vec2 sliceIdx = floor(gridCoord);
@@ -197,28 +222,11 @@ void main() {
   float w = (zSlice + 0.5) / uSize;
   vec3 p = vec3(localUv, w);
 
-  float pFbm = perlinFbm3D(p, 4.0);
-  float w4 = worley3D(p, 4.0);
-  float w8 = worley3D(p, 8.0);
-  float w16 = worley3D(p, 16.0);
-  float wFbm = w4 * 0.625 + w8 * 0.25 + w16 * 0.125;
+  vec3 warp = vec3(perlin3D(p, 4.0), perlin3D(p + vec3(0.37, 0.11, 0.73), 4.0), perlin3D(p + vec3(0.71, 0.53, 0.29), 4.0)) - 0.5;
+  vec3 q = p + warp * 0.085;
+  float smoothField = clamp((perlinFbm3D(p + vec3(0.19, 0.43, 0.07), 3.0) - 0.5) * 1.9 + 0.5, 0.0, 1.0);
 
-  // High-contrast Perlin-Worley spanning full [0..1] range: plump rounded cauliflower crowns & deep cavities!
-  float perlinWorley = mix(pFbm, wFbm, 0.68);
-  perlinWorley = remap(perlinWorley, 0.22, 0.82, 0.0, 1.0);
-  perlinWorley = pow(clamp(perlinWorley, 0.0, 1.0), 0.80);
-
-  // Plump rounded cauliflower Worley octaves with crisp dark crevices between lobes (matches Single mode!)
-  float w1 = pow(clamp(remap(worley3D(p, 5.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
-  float w2 = pow(clamp(remap(worley3D(p, 11.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
-  float w3 = pow(clamp(remap(worley3D(p, 20.0), 0.08, 0.90, 0.0, 1.0), 0.0, 1.0), 0.72);
-
-  fragColor = vec4(
-    clamp(perlinWorley, 0.0, 1.0),
-    clamp(w1, 0.0, 1.0),
-    clamp(w2, 0.0, 1.0),
-    clamp(w3, 0.0, 1.0)
-  );
+  fragColor = vec4(billow3D(q, 5.0), billow3D(q, 11.0), billow3D(q, 23.0), smoothField);
 }
 `;
 
@@ -256,11 +264,8 @@ void main() {
 }
 `;
 
-// Tileable 512x512 RGBA8 Weather Map:
-// R = Macro Cloud Coverage Field (organic mesoscale banks & cumulus streets)
-// G = Volumetric Hole / Break Carve Field (0 at deep clearings/holes, 1 inside cloud deck)
-// B = Cloud Top Height / Relief Field (rolling domes & convective towers)
-// A = Local Cloud Type / Moisture Variation
+// Tileable 1024x1024 half-float weather map (64 km tile), see cloudFieldGLSL.ts for how it is read:
+// R = dome potential, G = dome radius (km), B = synoptic field, A = hole field
 const WEATHER_2D_BAKE_FRAGMENT = /* glsl */ `
 precision highp float;
 in vec2 vUv;
@@ -268,86 +273,38 @@ out vec4 fragColor;
 
 uniform vec4 uSeedVec;
 uniform float uCellMix;
-uniform sampler2D uFluidWeatherTex;
-uniform float uUseFluidWeather;
 
 ${PERIODIC_NOISE_GLSL}
 
-// Strictly periodic conformal integer-lattice transforms on T^2 (zero tile seam at u,v = 0/1!)
-const mat2 LAT_R45 = mat2(1.0, -1.0, 1.0, 1.0);   // 45 deg, scale sqrt(2)
-const mat2 LAT_R26 = mat2(2.0, -1.0, 1.0, 2.0);   // 26.6 deg, scale sqrt(5)
-const mat2 LAT_R63 = mat2(1.0, 2.0, -2.0, 1.0);   // -63.4 deg, scale sqrt(5)
-const mat2 LAT_R18 = mat2(3.0, -1.0, 1.0, 3.0);   // 18.4 deg, scale sqrt(10)
+const float TILE_KM = 64.0;
+const float SHARP = 11.0;
 
-// Smooth 9-tap isotropic Gaussian low-pass on the mipmapped 2D Navier-Stokes weather basis.
-// Eliminates thin razor-sharp 2D vortex ribbons (which would extrude into vertical cloud curtains
-// and marbled ground shadows) while preserving genuine fluid convergence fronts, arcs, and clearings.
-vec4 sampleFluidGaussian(vec2 uv, float lod, float r) {
-  float d = r * 0.70710678;
-  vec4 acc = textureLod(uFluidWeatherTex, fract(uv), lod) * 0.25;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( r,  0.0)), lod) * 0.125;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2(-r,  0.0)), lod) * 0.125;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( 0.0,  r)), lod) * 0.125;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( 0.0, -r)), lod) * 0.125;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( d,  d)), lod) * 0.0625;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2(-d,  d)), lod) * 0.0625;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2( d, -d)), lod) * 0.0625;
-  acc += textureLod(uFluidWeatherTex, fract(uv + vec2(-d, -d)), lod) * 0.0625;
-  return acc;
-}
-
-vec4 boostFluidContrast(vec4 v, float gain) {
-  return clamp((v - 0.5) * gain + 0.5, 0.0, 1.0);
-}
-
-vec4 sampleFluidWeather(vec2 uv, vec2 sA, vec2 sB, vec2 sC) {
-  // Gentle synoptic-scale fluid domain warp (no thin filament tangling!)
-  vec4 wWarp0 = boostFluidContrast(sampleFluidGaussian(uv + sA, 3.0, 0.038), 2.35);
-  vec4 wWarp1 = boostFluidContrast(sampleFluidGaussian(LAT_R45 * uv + sB + vec2(0.17, 0.63), 3.0, 0.038), 2.35);
-  vec2 warp = (vec2(wWarp0.a, wWarp1.a) - 0.5) * 0.095 + (vec2(wWarp0.b, wWarp1.r) - 0.5) * 0.035;
-
-  // Multi-scale strictly band-limited Navier-Stokes mesoscale fields:
-  //   fSyn: broad 25-45 km synoptic fronts & blue-sky corridors (sigma ~12 px)
-  //   fMac: 10-20 km advected cumulus banks & convergence streets (sigma ~7 px)
-  //   fMed: 6-12 km organic cumulus clusters & dome tops (sigma ~4.5 px, never raw spaghetti!)
-  vec4 fSyn = boostFluidContrast(sampleFluidGaussian(uv + sA * 0.7 + warp * 0.45, 3.0, 0.036), 2.45);
-  vec4 fMac = boostFluidContrast(sampleFluidGaussian(uv + sB + warp * 0.85 + vec2(0.29, 0.41), 2.2, 0.022), 1.95);
-  vec4 fMed = boostFluidContrast(sampleFluidGaussian(LAT_R45 * uv + sC + warp * 0.65 + vec2(0.31, 0.57), 2.0, 0.019), 1.80);
-
-  // Subtle low-frequency synoptic envelope (period 2) guarantees wide distinct clear sky corridors across seeds
-  float synAnchor = perlinFbm2D(fract(uv + sA * 0.7 + warp * 0.55), 2.0);
-
-  float wCell = clamp(uCellMix, 0.18, 0.50);
-  float covRaw =
-    synAnchor * 0.22 +
-    fSyn.r * ((1.0 - wCell) * 0.42) +
-    fMac.r * ((1.0 - wCell) * 0.36) +
-    fMed.r * (wCell * 0.54) +
-    fMed.b * (wCell * 0.24);
-  float coverageField = remap(covRaw, 0.27, 0.80, 0.0, 1.0);
-
-  // G: Fluid Volumetric Holes / Open-Cell Clearing Pockets
-  // Calibrated to match procedural sky-v3 clearing ratio (keeps Storm ceilings brooding while
-  // letting Broken / Inside carve dramatic, smooth advected fluid rifts with zero Voronoi circles!)
-  vec4 hLarge = boostFluidContrast(sampleFluidGaussian(uv + sB + warp * 0.70 + vec2(0.23, 0.71), 2.8, 0.032), 2.20);
-  vec4 hMed   = boostFluidContrast(sampleFluidGaussian(LAT_R45 * uv + sC + warp * 0.50 + vec2(0.53, 0.13), 2.0, 0.020), 1.85);
-  float holeLarge = smoothstep(0.06, 0.44, hLarge.g);
-  float holeMed   = smoothstep(0.08, 0.48, hMed.g);
-  float edgePerturb = (fMed.a - 0.5) * 0.13;
-  float holeField = clamp(min(holeLarge, mix(1.0, holeMed * 1.08, 0.58)) + edgePerturb, 0.0, 1.0);
-
-  // B: Multi-Scale Fluid Cloud Top Relief (rolling sea-of-clouds domes + convective towers)
-  float hMacro = fSyn.b * 0.36 + fMac.b * 0.38;
-  float hCells = fMed.b * 0.26;
-  float ridge = 1.0 - abs(fMac.a * 2.0 - 1.0);
-  float heightField = hMacro + hCells * 0.88 + (ridge * ridge) * 0.12;
-  heightField = remap(heightField, 0.16, 0.82, 0.0, 1.0);
-  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.56 + heightField * 0.44;
-
-  // A: Regional Fluid Cloud Type / Moisture Variation
-  float typeField = clamp(fSyn.a * 0.60 + fMac.a * 0.40, 0.0, 1.0);
-
-  return vec4(coverageField, holeField, heightField, typeField);
+// Accumulates one population of convective cells into a smooth union (log-sum-exp) of paraboloid domes
+void addDomes(vec2 uv, float period, float strength, float moisture, float seed, inout float wSum, inout vec2 radius) {
+  vec2 gp = uv * period;
+  vec2 id = floor(gp);
+  vec2 fd = fract(gp);
+  for (int dy = -1; dy <= 1; dy++) {
+    for (int dx = -1; dx <= 1; dx++) {
+      vec2 off = vec2(float(dx), float(dy));
+      vec2 cell = mod(id + off, period) + seed;
+      vec2 h = hash22(cell);
+      float size = hash21(cell + 31.7);
+      float rho = mix(0.42, 0.88, size * size);
+      vec2 d = off + 0.12 + 0.76 * h - fd;
+      // Slightly elongated footprints with random orientation
+      float ang = 6.2831853 * hash21(cell + 71.3);
+      vec2 ax = vec2(cos(ang), sin(ang));
+      vec2 de = vec2(dot(d, ax), dot(d, vec2(-ax.y, ax.x)) * 1.32);
+      float s = strength * (0.45 + 0.55 * hash21(cell + 11.9)) + moisture;
+      float D = s - dot(de, de) / (rho * rho);
+      float w = exp(SHARP * clamp(D, -4.0, 3.0));
+      wSum += w;
+      // The size blends much more gently than the shape, so neighbouring tops never step
+      float wr = exp(2.6 * clamp(D, -4.0, 3.0));
+      radius += vec2(rho / period * TILE_KM, 1.0) * wr;
+    }
+  }
 }
 
 void main() {
@@ -356,94 +313,85 @@ void main() {
   vec2 sB = fract(uSeedVec.zw * 0.193);
   vec2 sC = fract(vec2(uSeedVec.x + uSeedVec.z, uSeedVec.y - uSeedVec.w) * 0.113);
 
-  if (uUseFluidWeather > 0.5) {
-    fragColor = sampleFluidWeather(uv, sA, sB, sC);
-    return;
+  vec2 warp = vec2(perlinFbm2D(uv + sA, 5.0), perlinFbm2D(uv + sB, 5.0)) - 0.5;
+  vec2 q = uv + warp * 0.055;
+
+  // Moisture gathers the cells into banks and streets
+  float bank = perlinFbm2D(uv + sC + warp * 0.10, 3.0);
+  float street = perlinFbm2D(uv + sB + warp * 0.08, 8.0);
+  float moisture = (bank - 0.5) * 1.55 + (street - 0.5) * 0.75;
+
+  float wSum = 1e-9;
+  vec2 radius = vec2(1e-9);
+  float cells = clamp((uCellMix - 0.22) / 0.34, 0.0, 1.0);
+  addDomes(q + sA, 13.0, 1.00, moisture, 3.0, wSum, radius);
+  addDomes(q + sB, 25.0, 0.95, moisture - mix(0.16, 0.04, cells), 17.0, wSum, radius);
+  addDomes(q + sC, 49.0, 0.85, moisture * 1.15 - mix(0.30, 0.14, cells), 41.0, wSum, radius);
+
+  float synoptic = clamp((perlinFbm2D(uv + sA + vec2(0.31, 0.57) + warp * 0.12, 4.0) - 0.5) * 2.1 + 0.5, 0.0, 1.0);
+
+  // Holes: irregular open cells with fbm-frayed outlines
+  vec2 hq = uv + sB + warp * 0.12;
+  vec2 cellA = voronoi2D(hq, 6.0);
+  vec2 cellB = voronoi2D(hq + vec2(0.41, 0.67), 13.0);
+  float hole = max(1.0 - cellA.x * 1.25, (1.0 - cellB.x * 1.35) * 0.92);
+  hole += (perlinFbm2D(uv + sC + vec2(0.13, 0.77), 12.0) - 0.5) * 0.7;
+
+  fragColor = vec4(log(wSum) / SHARP, radius.x / radius.y, synoptic, clamp(hole, 0.0, 1.0));
+}
+`;
+
+const WEATHER_GRID_FRAGMENT = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSource;
+void main() {
+  fragColor = textureLod(uSource, vUv, 1.0);
+}
+`;
+
+// Tileable 1024x1024 cirrus map (R = fibres, G = veil, B = patches), mipmapped.
+// Ice crystals fall out of generating cells and are drawn into long curved streaks by wind shear. That is
+// literally a line integral convolution: noise is smeared along a smooth curved wind field.
+// The wind is bent by the Navier-Stokes weather basis when the fluid pack is available.
+const CIRRUS_2D_BAKE_FRAGMENT = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uFluidWeatherTex;
+uniform float uUseFluidWeather;
+
+${PERIODIC_NOISE_GLSL}
+
+vec2 windAt(vec2 p) {
+  float a = (perlinFbm2D(p + vec2(0.17, 0.61), 2.0) - 0.5) * 3.4;
+  if (uUseFluidWeather > 0.5) a += (textureLod(uFluidWeatherTex, p, 4.0).a - 0.5) * 1.3;
+  return vec2(cos(a), sin(a));
+}
+
+void main() {
+  vec2 p = vUv;
+  vec2 q = vUv;
+  float fine = 0.0;
+  float broad = 0.0;
+  float norm = 0.0;
+  const int STEPS = 72;
+  for (int i = 0; i < STEPS; i++) {
+    float k = float(i) / float(STEPS);
+    float w = exp(-k * 2.6);
+    // Generating cells: sparse tufts of small-scale convection
+    float tuft = smoothstep(0.50, 0.80, perlin2D(q, 90.0)) * 0.65 + smoothstep(0.48, 0.85, perlin2D(q + 0.37, 210.0)) * 0.75;
+    fine += tuft * w;
+    broad += perlin2D(q + 0.11, 36.0) * w;
+    norm += w;
+    q -= windAt(q) * 0.0021;
   }
-
-  // Periodic multi-scale domain warp for organic wind-swept cloud streets & non-geometric silhouettes
-  vec2 warp = vec2(
-    perlinFbm2D(fract(uv + sA + vec2(0.13, 0.41)), 3.0) - 0.5,
-    perlinFbm2D(fract(uv + sB + vec2(0.71, 0.29)), 3.0) - 0.5
-  );
-  vec2 medWarp = vec2(
-    perlin2D(fract(uv + sC + vec2(0.37, 0.62)), 7.0) - 0.5,
-    perlin2D(fract(uv + sA + vec2(0.81, 0.14)), 7.0) - 0.5
-  );
-  vec2 fineWarp = vec2(
-    perlin2D(fract(uv + sC + vec2(0.52, 0.18)), 13.0) - 0.5,
-    perlin2D(fract(uv + sA + vec2(0.24, 0.83)), 13.0) - 0.5
-  );
-
-  // R: Hierarchical Macro Coverage Field (synoptic frontal banks + cathedral clusters + detached fractus)
-  // Low-frequency synoptic swell (period 2 & 4 over 85 km tile) creates broad clear corridors vs dense banks
-  vec2 covUv = fract(uv + sA + warp * 0.19 + medWarp * 0.05);
-  float covSynoptic = perlinFbm2D(fract(uv + sA * 0.7 + warp * 0.12), 2.0);
-  float covMacro = perlinFbm2D(covUv, 4.0);
-  float covMed = perlinFbm2D(fract(uv + sB + warp * 0.13 + medWarp * 0.04 + vec2(0.37, 0.19)), 8.0);
-  vec2 covCell = voronoi2D(fract(uv + sC + warp * 0.14 + medWarp * 0.04), 7.0);
-  float cellBillow = pow(clamp(1.0 - covCell.x * 1.15, 0.0, 1.0), 0.85) * (0.55 + 0.45 * covCell.y);
-  // Small satellite fair-weather fractus cloudlets around big cumulus clusters
-  vec2 fractusCell = voronoi2D(fract(uv + sA + fineWarp * 0.07 + vec2(0.57, 0.13)), 15.0);
-  float fractus = smoothstep(0.54, 0.94, clamp(1.0 - fractusCell.x * 1.42, 0.0, 1.0)) * smoothstep(0.42, 0.86, fractusCell.y) * 0.24;
-
-  // Multi-scale warped cellular stratocumulus (replaces uniform period-23 egg-carton lattice):
-  // blends irregular 9-cell, 15-cell & ridged 11-cell structures modulated by synoptic envelopes
-  vec2 scWarpUv = fract(uv + sB + warp * 0.15 + medWarp * 0.06 + fineWarp * 0.03 + vec2(0.66, 0.42));
-  vec2 scLo = voronoi2D(scWarpUv, 9.0);
-  vec2 scHi = voronoi2D(fract(scWarpUv + vec2(0.31, 0.73) + fineWarp * 0.03), 17.0);
-  float scLoB = pow(clamp(1.0 - scLo.x * 1.24, 0.0, 1.0), 0.78) * (0.52 + 0.48 * scLo.y);
-  float scHiB = pow(clamp(1.0 - scHi.x * 1.28, 0.0, 1.0), 0.75) * (0.48 + 0.52 * scHi.y);
-  float scScaleMix = smoothstep(0.28, 0.72, perlin2D(fract(uv + sC + warp * 0.10), 4.0));
-  float scBillow = mix(scLoB, scHiB, scScaleMix * 0.58 + 0.18);
-
-  float wCell = clamp(uCellMix, 0.18, 0.50);
-  float wSyn = (1.0 - wCell) * 0.34;
-  float wMacro = (1.0 - wCell) * 0.40;
-  float wMed = (1.0 - wCell) * 0.26;
-  float coverageField = covSynoptic * wSyn + covMacro * wMacro + covMed * wMed + cellBillow * wCell + fractus;
-  // Subtle zero-mean multi-scale cellular modulation (no periodic rows!)
-  coverageField += (scBillow - 0.44) * 0.065;
-  coverageField = remap(coverageField, 0.20, 0.76, 0.0, 1.0);
-
-  // G: Volumetric Holes / Breaks Carve Field (wide canyons + secondary openings)
-  vec2 holeUvA = fract(uv + sB + warp * 0.18 + fineWarp * 0.05);
-  vec2 vLarge = voronoi2D(holeUvA, 3.0);
-  float largeHole = mix(1.0, clamp(vLarge.x * 1.56, 0.0, 1.0), smoothstep(0.12, 0.36, vLarge.y));
-
-  vec2 holeUvB = fract(uv + sC + vec2(0.41, 0.67) + warp * 0.13 + fineWarp * 0.045);
-  vec2 vMed = voronoi2D(holeUvB, 8.0);
-  float medHole = mix(1.0, clamp(vMed.x * 1.72, 0.0, 1.0), smoothstep(0.26, 0.54, vMed.y));
-
-  float edgePerturb = (perlinFbm2D(fract(uv + sA + vec2(0.19, 0.77)), 11.0) - 0.5) * 0.28;
-  float holeField = clamp(min(largeHole, medHole * 1.04) + edgePerturb, 0.0, 1.0);
-
-  // B: Multi-scale Cloud Top Relief (sea-of-clouds seen from above):
-  //   macro frontal swells + irregular convective towers + warped multi-scale billow domes + ridged crests
-  //   + STRICTLY PERIODIC integer-cycle undulatus rolls (zero v=0/1 tile seam!)
-  vec2 hUv = fract(uv + sC + warp * 0.14 + vec2(0.61, 0.23));
-  float hMacro = perlinFbm2D(hUv, 3.0);
-  vec2 hCellA = voronoi2D(fract(uv + sA + warp * 0.12 + vec2(0.28, 0.54)), 7.0);
-  vec2 hCellB = voronoi2D(fract(uv + sB + warp * 0.09 + vec2(0.73, 0.19)), 14.0);
-  float hDome =
-    pow(clamp(1.0 - hCellA.x * 1.12, 0.0, 1.0), 0.85) * (0.45 + 0.55 * hCellA.y) * 0.62 +
-    pow(clamp(1.0 - hCellB.x * 1.16, 0.0, 1.0), 0.82) * (0.40 + 0.60 * hCellB.y) * 0.38;
-  float ridgeN = perlinFbm2D(fract(uv + sB + warp * 0.15 + vec2(0.09, 0.71)), 6.0);
-  float ridge = 1.0 - abs(ridgeN * 2.0 - 1.0);
-  ridge = ridge * ridge;
-  // Strictly periodic atmospheric wave rolls: integer multiples of 2*PI in both uv.x and uv.y, masked regionally
-  float undMask = smoothstep(0.35, 0.75, perlin2D(fract(uv + sA + vec2(0.45, 0.17)), 3.0));
-  float undulatus = (sin((uv.x * 6.0 + uv.y * 3.0 + warp.x * 2.4 + medWarp.y * 0.6) * 6.2831853) * 0.5 + 0.5) * undMask;
-  float heightField =
-    hMacro * 0.30 + hDome * 0.34 + scBillow * 0.16 + ridge * 0.15 + undulatus * 0.05;
-  heightField = remap(heightField, 0.15, 0.78, 0.0, 1.0);
-  // Gentle S-curve: decisive tall towers vs deep valleys without clipping
-  heightField = heightField * heightField * (3.0 - 2.0 * heightField) * 0.58 + heightField * 0.42;
-
-  // A: Local Cloud Type / Synoptic Moisture Variation
-  float typeField = perlinFbm2D(fract(uv + sB + warp * 0.10 + vec2(0.83, 0.11)), 3.0);
-
-  fragColor = vec4(coverageField, holeField, heightField, typeField);
+  fine /= norm;
+  broad /= norm;
+  float patches = clamp((perlinFbm2D(p + vec2(0.43, 0.29), 3.0) - 0.5) * 2.4 + 0.5, 0.0, 1.0);
+  fragColor = vec4(clamp(fine * 2.1, 0.0, 1.0), clamp((broad - 0.32) * 2.7, 0.0, 1.0), patches, 1.0);
 }
 `;
 
@@ -564,11 +512,15 @@ export interface ProceduralCloudTextures {
   shapeTex: THREE.Data3DTexture;
   detailTex: THREE.Data3DTexture;
   weatherTex: THREE.Texture;
+  cirrusTex: THREE.Texture;
   blueNoiseTex: THREE.Texture;
   oceanWaveTex: THREE.Texture;
   shapeSize: number;
   detailSize: number;
   rebakeWeather: (seedVec: [number, number, number, number], cellMix: number) => void;
+  /** Coarse CPU copy of the weather map (WEATHER_GRID^2 RGBA floats, same layout as the texture) */
+  readWeatherGrid: () => Float32Array;
+  /** Re-bakes the cirrus wind field from the Navier-Stokes basis (null = analytic wind) */
   setFluidWeatherBasis: (tex: THREE.Texture | null) => void;
   dispose: () => void;
 }
@@ -656,7 +608,8 @@ function bake3DTextureOnGPU(
   tex.format = THREE.RGBAFormat;
   tex.type = THREE.UnsignedByteType;
   tex.internalFormat = 'RGBA8';
-  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
@@ -666,175 +619,69 @@ function bake3DTextureOnGPU(
   return tex;
 }
 
-function bakeOceanWave2DOnGPU(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
-  const rt = new THREE.WebGLRenderTarget(512, 512, {
-    format: THREE.RGBAFormat,
-    type: THREE.UnsignedByteType,
-    minFilter: THREE.LinearMipmapLinearFilter,
-    magFilter: THREE.LinearFilter,
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping,
-    depthBuffer: false,
-    stencilBuffer: false,
-    generateMipmaps: true,
-  });
-
-  const scene = new THREE.Scene();
-  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const geom = makeFullscreenTriangle();
-  const mat = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: BAKE_VERTEX_SHADER,
-    fragmentShader: OCEAN_WAVE_2D_BAKE_FRAGMENT,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geom, mat);
-  mesh.frustumCulled = false;
-  scene.add(mesh);
-
-  const prevTarget = renderer.getRenderTarget();
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, cam);
-  renderer.setRenderTarget(prevTarget);
-
-  geom.dispose();
-  mat.dispose();
-  return rt;
+interface Baked2D {
+  rt: THREE.WebGLRenderTarget;
+  uniforms: Record<string, THREE.IUniform>;
+  bake: () => void;
+  dispose: () => void;
 }
 
-function createWeatherBaker(
+/** A fullscreen-shader texture that can be re-baked by changing its uniforms */
+function createBaked2D(
   renderer: THREE.WebGLRenderer,
-  resolution = 512
-): {
-  rt: THREE.WebGLRenderTarget;
-  rebake: (seedVec: [number, number, number, number], cellMix: number) => void;
-  setFluidWeatherBasis: (tex: THREE.Texture | null) => void;
-  dispose: () => void;
-} {
-  const rt = new THREE.WebGLRenderTarget(resolution, resolution, {
+  fragmentShader: string,
+  size: number,
+  opts: { type?: THREE.TextureDataType; mipmaps?: boolean; nearest?: boolean; anisotropy?: number },
+  uniforms: Record<string, THREE.IUniform> = {}
+): Baked2D {
+  const filter = opts.nearest ? THREE.NearestFilter : THREE.LinearFilter;
+  const rt = new THREE.WebGLRenderTarget(size, size, {
     format: THREE.RGBAFormat,
-    type: THREE.UnsignedByteType,
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
+    type: opts.type ?? THREE.UnsignedByteType,
+    minFilter: opts.mipmaps ? THREE.LinearMipmapLinearFilter : filter,
+    magFilter: filter,
     wrapS: THREE.RepeatWrapping,
     wrapT: THREE.RepeatWrapping,
+    anisotropy: opts.anisotropy ?? 1,
     depthBuffer: false,
     stencilBuffer: false,
-    generateMipmaps: false,
+    generateMipmaps: opts.mipmaps ?? false,
   });
-
-  // Always keep a valid 1x1 fallback texture bound on uFluidWeatherTex so WebGL2 never warns about incomplete samplers
-  const dummyFluidTex = new THREE.DataTexture(
-    new Uint8Array([128, 128, 128, 128]),
-    1,
-    1,
-    THREE.RGBAFormat,
-    THREE.UnsignedByteType
-  );
-  dummyFluidTex.minFilter = THREE.LinearMipmapLinearFilter;
-  dummyFluidTex.magFilter = THREE.LinearFilter;
-  dummyFluidTex.wrapS = THREE.RepeatWrapping;
-  dummyFluidTex.wrapT = THREE.RepeatWrapping;
-  dummyFluidTex.generateMipmaps = true;
-  dummyFluidTex.needsUpdate = true;
-
   const scene = new THREE.Scene();
   const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   const geom = makeFullscreenTriangle();
   const mat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: BAKE_VERTEX_SHADER,
-    fragmentShader: WEATHER_2D_BAKE_FRAGMENT,
+    fragmentShader,
     depthTest: false,
     depthWrite: false,
-    uniforms: {
-      uSeedVec: { value: new THREE.Vector4(1.13, 2.71, 5.39, 8.97) },
-      uCellMix: { value: 0.34 },
-      uFluidWeatherTex: { value: dummyFluidTex },
-      uUseFluidWeather: { value: 0.0 },
-    },
+    blending: THREE.NoBlending,
+    uniforms,
   });
   const mesh = new THREE.Mesh(geom, mat);
   mesh.frustumCulled = false;
   scene.add(mesh);
-
-  let lastSeedVec: [number, number, number, number] = [1.13, 2.71, 5.39, 8.97];
-  let lastCellMix = 0.34;
-
-  const rebake = (seedVec: [number, number, number, number], cellMix: number) => {
-    lastSeedVec = [seedVec[0], seedVec[1], seedVec[2], seedVec[3]];
-    lastCellMix = cellMix;
-    mat.uniforms.uSeedVec.value.set(seedVec[0], seedVec[1], seedVec[2], seedVec[3]);
-    mat.uniforms.uCellMix.value = cellMix;
-    const prevTarget = renderer.getRenderTarget();
-    renderer.setRenderTarget(rt);
-    renderer.render(scene, cam);
-    renderer.setRenderTarget(prevTarget);
-  };
-
-  const setFluidWeatherBasis = (tex: THREE.Texture | null) => {
-    mat.uniforms.uFluidWeatherTex.value = tex ?? dummyFluidTex;
-    mat.uniforms.uUseFluidWeather.value = tex ? 1.0 : 0.0;
-    rebake(lastSeedVec, lastCellMix);
-  };
-
-  rebake([1.13, 2.71, 5.39, 8.97], 0.34);
-
   return {
     rt,
-    rebake,
-    setFluidWeatherBasis,
+    uniforms,
+    bake: () => {
+      const prevTarget = renderer.getRenderTarget();
+      renderer.setRenderTarget(rt);
+      renderer.render(scene, cam);
+      renderer.setRenderTarget(prevTarget);
+    },
     dispose: () => {
       rt.dispose();
-      dummyFluidTex.dispose();
       geom.dispose();
       mat.dispose();
     },
   };
 }
 
-function bakeBlueNoise2DOnGPU(renderer: THREE.WebGLRenderer): THREE.WebGLRenderTarget {
-  const rt = new THREE.WebGLRenderTarget(64, 64, {
-    format: THREE.RGBAFormat,
-    type: THREE.UnsignedByteType,
-    minFilter: THREE.NearestFilter,
-    magFilter: THREE.NearestFilter,
-    wrapS: THREE.RepeatWrapping,
-    wrapT: THREE.RepeatWrapping,
-    depthBuffer: false,
-    stencilBuffer: false,
-    generateMipmaps: false,
-  });
-
-  const scene = new THREE.Scene();
-  const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const geom = makeFullscreenTriangle();
-  const mat = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: BAKE_VERTEX_SHADER,
-    fragmentShader: BLUE_NOISE_2D_BAKE_FRAGMENT,
-    depthTest: false,
-    depthWrite: false,
-  });
-  const mesh = new THREE.Mesh(geom, mat);
-  mesh.frustumCulled = false;
-  scene.add(mesh);
-
-  const prevTarget = renderer.getRenderTarget();
-  renderer.setRenderTarget(rt);
-  renderer.render(scene, cam);
-  renderer.setRenderTarget(prevTarget);
-
-  geom.dispose();
-  mat.dispose();
-  return rt;
-}
-
 /**
  * Generates the procedural 3D/2D volumetric cloud texture suite on the GPU.
- * - Desktop (`compact = false`): 128³ shape (8 MB) + 96³ detail (3.4 MB) + 512² weather (1 MB) + 64² blue noise (16 KB)
- * - Mobile (`compact = true`):   96³ shape (3.4 MB) + 48³ detail (0.43 MB) + 512² weather (1 MB) + 64² blue noise (16 KB)
+ * Compact mode (mobile / low tier) uses smaller 3D volumes and a smaller cirrus map.
  */
 export function createProceduralCloudTextures(
   renderer: THREE.WebGLRenderer,
@@ -848,26 +695,75 @@ export function createProceduralCloudTextures(
   const detailTex = compact
     ? bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 48, 8, 6)
     : bake3DTextureOnGPU(renderer, DETAIL_3D_BAKE_FRAGMENT, 96, 12, 8);
-  const weatherBaker = createWeatherBaker(renderer, 512);
-  const blueNoiseRT = bakeBlueNoise2DOnGPU(renderer);
-  const oceanWaveRT = bakeOceanWave2DOnGPU(renderer);
+  const supportsFloat =
+    renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
+  if (!supportsFloat) {
+    throw new Error('Skyscape needs EXT_color_buffer_float or EXT_color_buffer_half_float.');
+  }
+
+  const weather = createBaked2D(
+    renderer,
+    WEATHER_2D_BAKE_FRAGMENT,
+    WEATHER_SIZE,
+    { type: THREE.HalfFloatType, mipmaps: true },
+    { uSeedVec: { value: new THREE.Vector4(1.13, 2.71, 5.39, 8.97) }, uCellMix: { value: 0.34 } }
+  );
+
+  const weatherGrid = createBaked2D(
+    renderer,
+    WEATHER_GRID_FRAGMENT,
+    WEATHER_GRID,
+    { type: THREE.HalfFloatType },
+    { uSource: { value: weather.rt.texture } }
+  );
+
+  // Valid 1x1 fallback so the cirrus sampler is never incomplete
+  const flatBasis = new THREE.DataTexture(new Uint8Array([128, 128, 128, 128]), 1, 1);
+  flatBasis.needsUpdate = true;
+  const cirrus = createBaked2D(
+    renderer,
+    CIRRUS_2D_BAKE_FRAGMENT,
+    compact ? 512 : 1024,
+    { mipmaps: true },
+    { uFluidWeatherTex: { value: flatBasis }, uUseFluidWeather: { value: 0.0 } }
+  );
+  cirrus.bake();
+
+  const blueNoise = createBaked2D(renderer, BLUE_NOISE_2D_BAKE_FRAGMENT, 64, { nearest: true });
+  blueNoise.bake();
+  const oceanWave = createBaked2D(renderer, OCEAN_WAVE_2D_BAKE_FRAGMENT, 512, { mipmaps: true });
+  oceanWave.bake();
 
   return {
     shapeTex,
     detailTex,
-    weatherTex: weatherBaker.rt.texture,
-    blueNoiseTex: blueNoiseRT.texture,
-    oceanWaveTex: oceanWaveRT.texture,
+    weatherTex: weather.rt.texture,
+    cirrusTex: cirrus.rt.texture,
+    blueNoiseTex: blueNoise.rt.texture,
+    oceanWaveTex: oceanWave.rt.texture,
     shapeSize,
     detailSize,
-    rebakeWeather: weatherBaker.rebake,
-    setFluidWeatherBasis: weatherBaker.setFluidWeatherBasis,
+    rebakeWeather: (seedVec, cellMix) => {
+      (weather.uniforms.uSeedVec.value as THREE.Vector4).set(...seedVec);
+      weather.uniforms.uCellMix.value = cellMix;
+      weather.bake();
+    },
+    readWeatherGrid: () => {
+      weatherGrid.bake();
+      const half = new Uint16Array(WEATHER_GRID * WEATHER_GRID * 4);
+      renderer.readRenderTargetPixels(weatherGrid.rt, 0, 0, WEATHER_GRID, WEATHER_GRID, half);
+      return Float32Array.from(half, (v) => THREE.DataUtils.fromHalfFloat(v));
+    },
+    setFluidWeatherBasis: (tex) => {
+      cirrus.uniforms.uFluidWeatherTex.value = tex ?? flatBasis;
+      cirrus.uniforms.uUseFluidWeather.value = tex ? 1.0 : 0.0;
+      cirrus.bake();
+    },
     dispose: () => {
       shapeTex.dispose();
       detailTex.dispose();
-      weatherBaker.dispose();
-      blueNoiseRT.dispose();
-      oceanWaveRT.dispose();
+      flatBasis.dispose();
+      for (const t of [weather, weatherGrid, cirrus, blueNoise, oceanWave]) t.dispose();
     },
   };
 }

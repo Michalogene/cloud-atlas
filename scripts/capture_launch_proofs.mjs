@@ -1,5 +1,5 @@
 /**
- * Reproducible Launch Visual Proofs, Hero-Cloud 360° HDRI Validation, Benchmarks, OG Card & Live GIF Recorder
+ * Reproducible Launch Visual Proofs, 360° HDRI Validation, Benchmarks, OG Card & Live GIF Recorder
  * Captures 100% real frames directly from the production WebGL2 build (`dist/`).
  */
 
@@ -214,8 +214,8 @@ async function main() {
     await session.applyRecipe(BASE_RECIPES.dusk);
     report.proofs.dusk = await session.capturePNG(path.join(PROOFS_DIR, '03_dusk_crepuscule.png'));
 
-    // Real 2048x1024 360° Linear Radiance .hdr export (with Hero fluid clouds!) & Three.js RGBELoader validation
-    console.log('[4/6] Exporting & validating 2048x1024 360° Radiance .hdr (6-face cubemap + Hero clouds)...');
+    // Real 2048x1024 360° Linear Radiance .hdr export & Three.js RGBELoader validation
+    console.log('[4/6] Exporting & validating 2048x1024 360° Radiance .hdr (6-face cubemap)...');
     await session.applyRecipe({
       ...BASE_RECIPES.sunEdge,
       sunElevation: 11.2,
@@ -236,7 +236,6 @@ async function main() {
       height: parsed.height,
       peakLuminance: Number(hdrInfo.peakLuminance.toFixed(2)),
       rgbeLoaderVerified: parsed.width === 2048 && parsed.height === 1024 && hdrInfo.peakLuminance > 10,
-      includesHeroFluidClouds: true,
     };
 
     // 6 visibly distinct skies by seed
