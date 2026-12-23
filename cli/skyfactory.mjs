@@ -8,6 +8,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  DEMO_URL,
   TIME_PRESETS,
   WEATHER_REGIMES,
   buildShareUrl,
@@ -44,6 +45,18 @@ function parseDims(raw, fallbackW, fallbackH) {
   return [Number(m[1]), Number(m[2])];
 }
 
+// Recipe values given explicitly on the command line
+function recipeOverrides(flags) {
+  const base = {};
+  if (flags.seed !== undefined) base.seed = flags.seed;
+  if (flags.time !== undefined) base.timeOfDay = Number(flags.time);
+  if (flags.sunEl !== undefined) base.sunElevation = Number(flags.sunEl);
+  if (flags.sunAz !== undefined) base.sunAzimuth = Number(flags.sunAz);
+  if (flags.cov !== undefined) base.coverage = Number(flags.cov);
+  if (flags.brk !== undefined) base.breaks = Number(flags.brk);
+  return base;
+}
+
 function printHelp() {
   console.log(`Cloud Atlas — Sky Factory CLI (100% local, MIT open source)
 
@@ -52,6 +65,8 @@ Usage:
   skyfactory export   "<prompt>" --out ./skies [--name sunset] [--seed 42] [--hdr 2048x1024] [--no-hdr] [--no-png] [--snippet threejs|unity|unreal|blender]
   skyfactory iterate  <recipe.json> "<delta prompt>" [--out ./skies] [--render]
   skyfactory presets
+
+export and --render need a local Chrome or Edge and a production build (npm run build).
 
 Examples:
   node cli/skyfactory.mjs describe "dramatic golden hour cumulus with sun piercing cloud edges" --seed 42017
@@ -85,28 +100,16 @@ async function main() {
 
   if (cmd === 'describe') {
     const prompt = positional.slice(1).join(' ');
-    const base = {};
-    if (flags.seed !== undefined) base.seed = flags.seed;
-    if (flags.time !== undefined) base.timeOfDay = Number(flags.time);
-    if (flags.sunEl !== undefined) base.sunElevation = Number(flags.sunEl);
-    if (flags.sunAz !== undefined) base.sunAzimuth = Number(flags.sunAz);
-    if (flags.cov !== undefined) base.coverage = Number(flags.cov);
-    if (flags.brk !== undefined) base.breaks = Number(flags.brk);
+    const base = recipeOverrides(flags);
     const recipe = parseSemanticSkyPrompt(prompt, base);
-    const url = buildShareUrl(recipe, flags['base-url'] || 'http://127.0.0.1:4173/');
+    const url = buildShareUrl(recipe, flags['base-url'] || DEMO_URL);
     console.log(JSON.stringify({ prompt, recipe, url }, null, 2));
     return;
   }
 
   if (cmd === 'export') {
     const prompt = positional.slice(1).join(' ');
-    const base = {};
-    if (flags.seed !== undefined) base.seed = flags.seed;
-    if (flags.time !== undefined) base.timeOfDay = Number(flags.time);
-    if (flags.sunEl !== undefined) base.sunElevation = Number(flags.sunEl);
-    if (flags.sunAz !== undefined) base.sunAzimuth = Number(flags.sunAz);
-    if (flags.cov !== undefined) base.coverage = Number(flags.cov);
-    if (flags.brk !== undefined) base.breaks = Number(flags.brk);
+    const base = recipeOverrides(flags);
 
     const recipe = parseSemanticSkyPrompt(prompt, base);
     const outDir = path.resolve(process.cwd(), String(flags.out || './sky-exports'));
@@ -130,7 +133,7 @@ async function main() {
     const result = {
       prompt,
       recipe,
-      shareUrl: buildShareUrl(recipe, flags['base-url'] || 'http://127.0.0.1:4173/'),
+      shareUrl: buildShareUrl(recipe, flags['base-url'] || DEMO_URL),
       outputs,
     };
 
@@ -150,9 +153,7 @@ async function main() {
       process.exit(1);
     }
     const prev = JSON.parse(fs.readFileSync(recipeFile, 'utf8'));
-    const overrides = { ...prev };
-    if (flags.seed !== undefined) overrides.seed = flags.seed;
-    const nextRecipe = parseSemanticSkyPrompt(deltaPrompt, overrides);
+    const nextRecipe = parseSemanticSkyPrompt(deltaPrompt, recipeOverrides(flags), prev);
 
     const outDir = path.resolve(process.cwd(), String(flags.out || path.dirname(recipeFile)));
     const name = String(flags.name || path.basename(recipeFile, '.recipe.json'));
@@ -178,7 +179,7 @@ async function main() {
           {
             recipe: nextRecipe,
             recipePath: target,
-            shareUrl: buildShareUrl(nextRecipe, flags['base-url'] || 'http://127.0.0.1:4173/'),
+            shareUrl: buildShareUrl(nextRecipe, flags['base-url'] || DEMO_URL),
           },
           null,
           2

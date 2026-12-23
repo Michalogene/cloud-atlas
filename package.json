@@ -1,20 +1,46 @@
 {
   "name": "cloud-atlas",
-  "version": "1.0.0",
-  "description": "100% local open-source volumetric sky factory for games and coding agents — seeded 3D clouds, Dawn-to-Dusk lighting, 360° Radiance .hdr HDRI export, CLI & MCP server.",
+  "version": "2.0.0",
+  "description": "Real-time volumetric sky, cloud and ocean renderer for WebGL2, with Navier-Stokes cloud volumes, linear 360° .hdr export, a CLI and an MCP server.",
+  "keywords": [
+    "volumetric-clouds",
+    "sky",
+    "atmosphere",
+    "ocean",
+    "webgl2",
+    "threejs",
+    "glsl",
+    "raymarching",
+    "navier-stokes",
+    "fluid-simulation",
+    "hdri",
+    "blender",
+    "unreal-engine",
+    "mcp"
+  ],
+  "homepage": "https://michalogene.github.io/cloud-atlas/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Michalogene/cloud-atlas.git"
+  },
+  "bugs": "https://github.com/Michalogene/cloud-atlas/issues",
   "license": "MIT",
   "type": "module",
   "bin": {
     "skyfactory": "./cli/skyfactory.mjs"
   },
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "gen": "node scripts/gen_sample_cloud.mjs",
+    "typecheck": "tsc --noEmit",
     "sky": "node cli/skyfactory.mjs",
     "mcp": "node mcp/server.mjs",
-    "proofs": "node scripts/capture_launch_proofs.mjs"
+    "media": "node scripts/capture_media.mjs",
+    "bench": "node scripts/benchmark.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",

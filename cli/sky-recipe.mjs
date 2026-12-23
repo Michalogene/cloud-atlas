@@ -1,7 +1,10 @@
 /**
- * Shared deterministic Sky Recipe & Semantic Prompt Parser (Node ESM, zero dependencies)
- * Mirrors src/sky/SkyRecipe.ts identically for CLI and MCP agent workflows.
+ * Sky recipe, keyword prompt parser & share URLs for the CLI and MCP server (Node ESM, zero dependencies).
+ * Time presets, weather formations and URL keys must stay in sync with src/sky/SkyRecipe.ts
+ * and src/weather/WeatherSystem.ts.
  */
+
+export const DEMO_URL = 'https://michalogene.github.io/cloud-atlas/';
 
 export const TIME_PRESETS = {
   dawn: { id: 'dawn', label: 'Dawn', timeOfDay: 6.32, sunElevation: 4.3, sunAzimuth: 146 },
@@ -13,10 +16,10 @@ export const TIME_PRESETS = {
 };
 
 export const WEATHER_REGIMES = {
-  fair: { id: 'fair', label: 'Fair Cumulus', coverage: 0.44, breaks: 0.20, cloudType: 0.90, density: 2.95, detail: 0.68 },
-  broken: { id: 'broken', label: 'Broken Holes', coverage: 0.78, breaks: 0.74, cloudType: 0.68, density: 2.85, detail: 0.64 },
-  overcast: { id: 'overcast', label: 'Overcast', coverage: 0.98, breaks: 0.02, cloudType: 0.34, density: 2.75, detail: 0.58 },
-  storm: { id: 'storm', label: 'Storm Front', coverage: 0.88, breaks: 0.32, cloudType: 0.84, density: 3.25, detail: 0.66 },
+  fair: { id: 'fair', label: 'Fair Cumulus', coverage: 0.36, breaks: 0.14, cloudType: 0.88, density: 2.85, detail: 0.64 },
+  broken: { id: 'broken', label: 'Broken Holes', coverage: 0.82, breaks: 0.76, cloudType: 0.68, density: 2.85, detail: 0.64 },
+  overcast: { id: 'overcast', label: 'Overcast', coverage: 1.00, breaks: 0.00, cloudType: 0.36, density: 2.85, detail: 0.64 },
+  storm: { id: 'storm', label: 'Storm Front', coverage: 0.88, breaks: 0.34, cloudType: 0.82, density: 3.20, detail: 0.64 },
 };
 
 export const DEFAULT_SKY_RECIPE = {
@@ -98,7 +101,7 @@ export function encodeRecipeQuery(recipe) {
   sp.set('dens', Number(recipe.density).toFixed(2));
   sp.set('det', Number(recipe.detail).toFixed(2));
   sp.set('wind', Number(recipe.windSpeed).toFixed(2));
-  sp.set('alt', Number(recipe.altitudeKm).toFixed(2));
+  sp.set('alt', Number(recipe.altitudeKm).toFixed(recipe.altitudeKm < 0.05 ? 3 : 2));
   if (Math.abs(recipe.yawDeg - DEFAULT_SKY_RECIPE.yawDeg) > 1) {
     sp.set('yaw', String(Math.round(recipe.yawDeg)));
   }
@@ -108,18 +111,23 @@ export function encodeRecipeQuery(recipe) {
   return sp.toString();
 }
 
-export function buildShareUrl(recipe, baseUrl = 'http://127.0.0.1:4173/') {
+export function buildShareUrl(recipe, baseUrl = DEMO_URL) {
   const cleanBase = baseUrl.replace(/\?.*$/, '');
   return `${cleanBase}?${encodeRecipeQuery(recipe)}`;
 }
 
-export function parseSemanticSkyPrompt(prompt = '', base = {}) {
+/**
+ * Turns a plain-language prompt (EN or FR) into a recipe by keyword matching.
+ * `base` holds explicit values that win over the prompt; `start` is the recipe the prompt modifies.
+ */
+export function parseSemanticSkyPrompt(prompt = '', base = {}, start = DEFAULT_SKY_RECIPE) {
   const p = String(prompt).toLowerCase();
-  const seed = base.seed !== undefined ? normalizeSeed(base.seed) : normalizeSeed(prompt || 'default');
+  const seed = normalizeSeed(base.seed ?? (start === DEFAULT_SKY_RECIPE ? prompt || 'default' : start.seed));
   const rng = createSeededRng(seed);
 
   const out = {
     ...DEFAULT_SKY_RECIPE,
+    ...start,
     ...base,
     seed,
   };

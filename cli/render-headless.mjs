@@ -245,6 +245,7 @@ export async function withHeadlessSkySession(opts, fn) {
     await cdp.evalJs('window.__skyFactory.waitForReady ? window.__skyFactory.waitForReady() : true');
 
     const session = {
+      evalJs: (expression) => cdp.evalJs(expression),
       async setViewport(w, h, mobile = false) {
         await cdp.send('Emulation.setDeviceMetricsOverride', {
           width: w,
@@ -279,7 +280,10 @@ export async function withHeadlessSkySession(opts, fn) {
           await new Promise((r) => setTimeout(r, 280));
         }
         await this.renderConverged(convergeFrames);
-        const { data } = await cdp.send('Page.captureScreenshot', { format: 'png' });
+        const { data } = await cdp.send(
+          'Page.captureScreenshot',
+          /\.jpe?g$/i.test(outPath) ? { format: 'jpeg', quality: 88 } : { format: 'png' }
+        );
         const buf = Buffer.from(data, 'base64');
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
         fs.writeFileSync(outPath, buf);

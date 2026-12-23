@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import {
+  DEMO_URL,
   TIME_PRESETS,
   WEATHER_REGIMES,
   buildShareUrl,
@@ -22,7 +23,7 @@ import { renderSkyAssets } from '../cli/render-headless.mjs';
 
 const SERVER_INFO = {
   name: 'cloud-atlas-sky-factory',
-  version: '1.0.0',
+  version: '2.0.0',
 };
 
 const TOOLS = [
@@ -121,7 +122,7 @@ async function handleToolCall(name, args = {}) {
 
     case 'describe_sky': {
       const recipe = parseSemanticSkyPrompt(args.prompt || '', args.seed !== undefined ? { seed: args.seed } : {});
-      const shareUrl = buildShareUrl(recipe, args.baseUrl || 'http://127.0.0.1:4173/');
+      const shareUrl = buildShareUrl(recipe, args.baseUrl || DEMO_URL);
       return {
         content: [{ type: 'text', text: JSON.stringify({ recipe, shareUrl }, null, 2) }],
       };
@@ -168,8 +169,8 @@ async function handleToolCall(name, args = {}) {
         throw new Error(`Recipe file not found: ${recipePath}`);
       }
       const prev = JSON.parse(fs.readFileSync(recipePath, 'utf8'));
-      const base = args.seed !== undefined ? { ...prev, seed: args.seed } : prev;
-      const nextRecipe = parseSemanticSkyPrompt(args.deltaPrompt || '', base);
+      const base = args.seed !== undefined ? { seed: args.seed } : {};
+      const nextRecipe = parseSemanticSkyPrompt(args.deltaPrompt || '', base, prev);
       const outDir = path.dirname(recipePath);
       const baseName = path.basename(recipePath, '.recipe.json');
 

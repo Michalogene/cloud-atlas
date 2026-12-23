@@ -3,7 +3,7 @@ import * as THREE from 'three';
 /**
  * Sky v4 Periodic Navier-Stokes Fluid Texture Loader (`SFV4` binary container)
  * Zero React/DOM dependencies — cleanly streams & decodes gzipped 3D/2D RGBA8 fluid volumes
- * produced by `scripts/generate_sky_v4_fluid.ipynb`, with transparent fallback to `sky-v3` procedural textures.
+ * produced by `colab/generate_sky_fluid.ipynb`, with transparent fallback to procedural textures.
  *
  * Binary container layout (`SFV4`, 24-byte header + planar channel payload):
  *   bytes 0..3   : ASCII "SFV4"

@@ -876,7 +876,7 @@ input[type='range']::-moz-range-thumb {
   }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 560px) {
   .github-pill {
     padding: 0;
     width: 38px;
@@ -885,5 +885,41 @@ input[type='range']::-moz-range-thumb {
 
   .github-label {
     display: none;
+  }
+}
+
+/* Sky mode shows two mode pills: tighten the bar so the Controls button stays on screen */
+@media (max-width: 430px) {
+  .top-left,
+  .top-right {
+    gap: 5px;
+  }
+
+  .mode-pill {
+    padding: 2px;
+    gap: 0;
+  }
+
+  .mode-btn {
+    padding: 7px 8px;
+    font-size: 11.5px;
+  }
+}
+
+@media (max-width: 370px) {
+  .top-chrome {
+    left: 8px;
+    right: 8px;
+  }
+
+  .mode-btn {
+    padding: 7px 5px;
+    font-size: 11px;
+  }
+
+  .top-right .circle-btn,
+  .github-pill {
+    width: 34px;
+    height: 34px;
   }
 }

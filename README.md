@@ -1,113 +1,88 @@
 # Cloud Atlas
 
-Real-time volumetric sky and cloud studio in WebGL2.
-Generate infinite skies by seed, grab and drag the sun directly in 3D, watch real-time crepuscular rays and wind-driven cloud shadows on the ground, inspect fluid-simulated cloud specimens, and export 360° `.hdr` HDRIs locally for Unity, Unreal, Blender, or Three.js.
+### [Open the live demo →](https://michalogene.github.io/cloud-atlas/)
 
-**[Live Demo](https://michalogene.github.io/cloud-atlas/)** · 100% local · No API keys · MIT License.
+Real-time volumetric skies, clouds and ocean in the browser, in WebGL2.
+Pick a seed, drag the sun, fly through the clouds, then export the sky as a linear 360° `.hdr` for Blender, Unreal, Unity or Three.js.
 
-![Cloud Atlas live Dawn-to-Dusk capture](docs/demo.gif)
+No neural networks and no generated images: a physical atmosphere, raymarched clouds and Navier-Stokes fluid volumes. Everything runs on your GPU, with no account and no server. MIT licensed.
 
----
+<!-- V2 VIDEO: edit this file on github.com, drag the .mp4 onto the line below, and remove the hero image if the video replaces it. -->
 
-## Highlights
+[![Cumulus over the ocean at sunrise](docs/media/hero.jpg)](https://michalogene.github.io/cloud-atlas/?seed=29813&time=6.40&regime=fair&cov=0.42&brk=0.20&type=0.90&dens=2.95&det=0.68&wind=0.65&alt=0.32&yaw=-14&pitch=12)
 
-- **Direct tactile sky & crepuscular rays**: Grab the sun directly on screen (mouse or touch) and drag it behind cloud edges to shift the entire sky from midday to golden hour, dusk, and blue hour, with a quarter-resolution screen-space crepuscular rays (*God Rays*) pass (`<= 0.5 ms` GPU) that responds naturally to cloud transmittance in all viewpoints and in `Cloud` specimen mode.
-- **Physical Sky & Animated Ocean (`Sky`)**: Convective cumulus domes, stratocumulus decks and storm cells raymarched out to 285 km over a curved Earth, lit by a precomputed physical atmosphere (Rayleigh, Mie, ozone, multiple scattering) shared by the clouds, cirrus, haze and a GPU-baked JONSWAP/trochoidal animated ocean. Navier-Stokes fluid volumes (`public/sky-fluid/`, decoded off the main thread in a Worker) shape the torn cloud edges and the cirrus wind. Includes 6 time-of-day presets, 4 weather formations (with `Current` / `Billowy` form toggle), continuous Dawn → Dusk sweep, and 4 viewpoints:
-  - **`Ground` (2 m)**: Sea-level horizon with animated ocean reflections, wind-advected sun-projected shadows cast by the same cloud field that is raymarched, and crepuscular rays.
-  - **`Below` (320 m)**, **`Inside` (2.65 km)** in a clearing between the towers, and **`Above` (5.45 km)** sea of clouds.
-- **Fluid-simulated cloud gallery (`Cloud`)**: 14 pre-simulated 3D Navier-Stokes cloud volumes across 6 archetypes (*Cumulus*, *Fair Puff*, *Stratocumulus*, *Supercell Anvil*, *Kelvin-Helmholtz*, *Lenticular*), lazy-loaded only when opened.
-- **1-click local exports**:
-  - **360° Linear Radiance `.hdr`** (`2048×1024` or `4096×2048`, 32-bit RLE RGBE) — rendered via a seamless 6-face linear HDR cubemap of the full 285 km sky, with the same exposure as the viewport and an unclipped sun.
-  - **Lossless `.png`**
-  - **4-second `.webm` sweep**
-  - **Shareable URL** (`?seed=...` or `?mode=cloud&vol=...`) and **Recipe `.json`**
-- **CLI & MCP server**: Zero-dependency Node CLI (`skyfactory`) and stdio MCP server so coding agents or build scripts can describe, iterate, and export `.hdr` / `.png` skies straight into a project directory.
+<sub>Unretouched frame from the engine. Click it to open this exact sky.</sub>
 
----
+## Two modes
 
-## Captures (Live WebGL2 Build)
+**Sky** is an endless cloudscape above an animated ocean, reproducible from a seed.
 
-| Ground (`2 m`, Weather Shadows & God Rays) | Sun Piercing Cloud Edge (God Rays) | Dusk / Crépuscule |
+| Ground, 2 m | Midday | Above, 5.45 km |
 | :---: | :---: | :---: |
-| ![Ground view](docs/proofs/09_ground_view.png) | ![Sun piercing cloud edge](docs/proofs/02_sun_piercing_edge.png) | ![Dusk](docs/proofs/03_dusk_crepuscule.png) |
+| ![Sun over the ocean from 2 m](docs/media/sky-ground.jpg) | ![Midday cumulus](docs/media/sky-midday.jpg) | ![Cloud tops from 5.45 km](docs/media/sky-above.jpg) |
+| **Storm** | **Dusk** | **Blue hour** |
+| ![Storm over a rough sea](docs/media/sky-storm.jpg) | ![Low sun behind cumulus](docs/media/sky-dusk.jpg) | ![Clouds lit after sunset](docs/media/sky-blue-hour.jpg) |
 
-| Cumulus (Flat LCL Base & Internal Shadows) | Storm | Above the Clouds (`5.5 km`) |
-| :---: | :---: | :---: |
-| ![Cumulus flat base](docs/proofs/01_cumulus_flat_base.png) | ![Storm anvil virga](docs/proofs/10_storm_anvil_virga.png) | ![Above clouds horizon](docs/proofs/07_above_clouds_horizon.png) |
+- Four formations (fair, broken, overcast, storm), with sliders for coverage, breaks, shape, density, detail and wind
+- Dawn to blue hour, by time of day or by dragging the sun itself
+- Four viewpoints from sea level to above the clouds, plus free flight
+- An ocean that follows the wind and receives the shadows and reflections of the clouds overhead
 
-### 6 Distinct Skies by Seed
-![Six distinct skies by seed](docs/proofs/04_six_seeds_grid.png)
+**Cloud** is a gallery of 14 single clouds, each a 3D density grid from a Navier-Stokes simulation, that you can orbit and relight.
 
-### 360° Radiance `.hdr` & Mobile UI
-| 360° `.hdr` Export (`RGBELoader` verified) | Mobile (`390×844`) |
-| :---: | :---: |
-| ![360 HDRI preview](docs/proofs/05_hdri_360_preview.png) | <img src="docs/proofs/06_mobile_ui.png" width="180" alt="Mobile UI" /> |
+| Cumulus congestus | Supercell anvil | Kelvin-Helmholtz | Lenticular |
+| :---: | :---: | :---: | :---: |
+| ![Cumulus congestus](docs/media/cloud-cumulus.jpg) | ![Supercell anvil](docs/media/cloud-supercell.jpg) | ![Kelvin-Helmholtz billows](docs/media/cloud-kelvin-helmholtz.jpg) | ![Lenticular cloud](docs/media/cloud-lenticular.jpg) |
 
-Launch reel (`1920×1080`, 30 fps H.264 `yuv420p`, recorded directly from `dist/`): [`docs/launch_demo_x.mp4`](docs/launch_demo_x.mp4).
+Shortcuts: `S` switches mode, `1`–`4` change viewpoint, `R` draws a new seed, `T` toggles the turntable, `H` hides the interface.
 
----
+## Exports
 
-## Benchmarks
+| Export | Details |
+| :--- | :--- |
+| 360° `.hdr` | 2048×1024 or 4096×2048, linear Radiance RGBE, not tone mapped |
+| `.png` | The current view |
+| `.webm` | A 4-second dawn-to-dusk sweep |
+| Link or `.json` | The full recipe of the sky, to reopen or share it |
 
-Average frame time of 24 consecutive frames with a GPU sync at both ends, production build, headless Chrome on an **NVIDIA RTX 4060 Laptop GPU**, `High` quality:
+![A 360° export, tone mapped for display](docs/media/hdr-360.jpg)
 
-| Viewport & Viewpoint | sky-v4 | sky-v5 |
-| :--- | :---: | :---: |
-| `1920×1080` — `Below`, fair cumulus | 6.8 ms | 4.9 ms |
-| `1920×1080` — `Above`, fair cumulus | 8.0 ms | 4.5 ms |
-| `1920×1080` — next to a cloud (3.1 km) | 10.0 ms | 4.4 ms |
-| `1920×1080` — `Inside` | 8.6 ms | 6.8 ms |
-| `1920×1080` — `Storm` | 10.0 ms | 5.0 ms |
-| `390×844` — `Below`, `Fast` quality, emulated on the same GPU | – | 1.5 ms |
+- **Blender**: World shader → Environment Texture → open the `.hdr`
+- **Unreal Engine 5**: import the `.hdr` and assign it to an HDRI Backdrop actor
+- **Unity**: set Texture Shape to Cube, then use it in a Skybox/Cubemap material
+- **Three.js**: load it with `RGBELoader` and `EquirectangularReflectionMapping`
 
-Production JS chunks (`vite.config.ts` `manualChunks`): app entry `214.0 kB` (`62.9 kB` gzip), `react-vendor` `223.1 kB` (`69.2 kB` gzip), `three` `465.0 kB` (`116.7 kB` gzip), CSS `12.5 kB` (`3.2 kB` gzip).
+## Run it locally
 
-*Note: real physical smartphone and integrated-GPU numbers have not been measured in a device lab yet; mobile defaults (`Fast`, compact textures, DPR ≤ 1.35) are sized to stay lightweight on mobile GPUs.*
-
----
-
-## Run Locally
+Requires Node 22 or later. The history contains old media, so a shallow clone is much smaller.
 
 ```bash
+git clone --depth 1 https://github.com/Michalogene/cloud-atlas.git
+cd cloud-atlas
 npm install
 npm run dev
 ```
 
-Production build (static output in `dist/`, ready for GitHub Pages via `.github/workflows/deploy.yml` or Vercel via `vercel.json`):
+`npm run build` writes a static site to `dist/`, with relative paths, so it can be hosted under any folder.
+
+## CLI and MCP server
+
+The CLI renders skies with the same engine, in a local headless Chrome or Edge. Run `npm run build` once first.
 
 ```bash
-npx tsc --noEmit && npm run build
-npm run preview
+# Print a recipe and a link to it
+npm run sky -- describe "golden hour cumulus" --seed 42017
+
+# Write a .hdr, a .png and the recipe to a folder
+npm run sky -- export "golden hour cumulus" --seed 42017 --out ./skies --name golden --hdr 4096x2048
+
+# Change an existing recipe and render it again
+npm run sky -- iterate ./skies/golden.recipe.json "lower sun, more breaks" --render
 ```
 
----
+Prompts are matched against a fixed list of English and French keywords. No language model is involved. If the browser is not found, set `SKYFACTORY_CHROME` to its path.
 
-## CLI & MCP Server
-
-Describe a sky and get a deterministic recipe + shareable URL:
-
-```bash
-npm run sky -- describe "golden hour cumulus with sun piercing cloud edges" --seed 42017
-```
-
-Render and export real `.hdr` (360° Radiance HDRI) + `.png` + `.recipe.json` into a project folder using local Chrome/Edge over CDP (no external APIs or paid services):
-
-```bash
-npm run sky -- export "dusk cumulus over alpine sky" \
-  --seed 88421 \
-  --out ./my-game/public/skies \
-  --name alpine_dusk \
-  --hdr 2048x1024 \
-  --snippet threejs
-```
-
-Iterate on an existing recipe:
-
-```bash
-npm run sky -- iterate ./my-game/public/skies/alpine_dusk.recipe.json "lower sun, more breaks" --render
-```
-
-### MCP Server (`mcp/server.mjs`)
+The MCP server gives coding agents the same features over stdio (`describe_sky`, `list_sky_presets`, `export_sky`, `iterate_sky`, `get_engine_snippet`):
 
 ```json
 {
@@ -120,45 +95,41 @@ npm run sky -- iterate ./my-game/public/skies/alpine_dusk.recipe.json "lower sun
 }
 ```
 
-Tools: `describe_sky`, `list_sky_presets`, `export_sky`, `iterate_sky`, `get_engine_snippet`.
+## How it works
 
----
+1. **Atmosphere.** Rayleigh, Mie and ozone, with multiple scattering, stored in look-up tables after Bruneton 2008 and Hillaire 2020. The sky, clouds, haze and ocean all take their light from these tables. ([`atmosphereGLSL.ts`](src/shaders/atmosphereGLSL.ts))
+2. **Cloud field.** Each seed defines a map of convective cells with flat bases and domed tops, displaced by 3D noise. The raymarch, the shadows on the sea and the reflections read the same field. ([`cloudFieldGLSL.ts`](src/shaders/cloudFieldGLSL.ts))
+3. **Fluid data.** Precomputed Navier-Stokes textures tear the cloud edges and set the wind that draws out the cirrus. The simulation does not run live in the browser.
+4. **Raymarch.** Clouds are marched up to 285 km over a curved Earth, with Beer-Lambert sunlight and an approximation of multiple scattering, then upsampled over time. ([`skyscapeCloudShader.ts`](src/shaders/skyscapeCloudShader.ts))
+5. **Composite.** Sun, cirrus, ocean (a 28-wave JONSWAP-style spectrum), light shafts and AgX tone mapping. The `.hdr` export takes the linear light before tone mapping. ([`skyCompositeShader.ts`](src/shaders/skyCompositeShader.ts))
 
-## Using Exported `.hdr` Files
+Both fluid solvers are in [`colab/`](colab/) and run on a Colab GPU. They use PyTorch as an array library: nothing is trained. [`generate_cloud_atlas.ipynb`](colab/generate_cloud_atlas.ipynb) makes the 14 clouds and also exports OpenVDB files. [`generate_sky_fluid.ipynb`](colab/generate_sky_fluid.ipynb) makes the textures used in Sky mode.
 
-**Three.js**
-```ts
-import * as THREE from 'three';
-import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
+## Performance
 
-new RGBELoader().load('/skies/alpine_dusk.hdr', (tex) => {
-  tex.mapping = THREE.EquirectangularReflectionMapping;
-  scene.background = tex;
-  scene.environment = tex;
-});
-```
+Frame time in Sky mode in a 1920×1080 window, on an NVIDIA RTX 4060 Laptop GPU:
 
-- **Unity**: Drop `.hdr` in `Assets/Skies/`, set *Texture Shape* to **Cube (Latitude-Longitude)**, assign to a `Skybox/Cubemap` material.
-- **Unreal Engine 5**: Import `.hdr` (`TC_HDR`) and assign it to an `HDRIBackdrop` actor.
-- **Blender**: World Shader → `Environment Texture` node → load `.hdr`.
-- **OpenVDB (`.vdb`)**: Isolated single-cloud `.vdb` volumes can be regenerated on Google Colab using [`colab/generate_cloud_atlas.ipynb`](colab/generate_cloud_atlas.ipynb).
+| View | High | Low |
+| :--- | ---: | ---: |
+| Ground, fair | 4.1 ms | 1.7 ms |
+| Below, fair | 4.5 ms | 1.8 ms |
+| Inside, fair | 3.7 ms | 1.5 ms |
+| Above, fair | 4.3 ms | 1.8 ms |
+| Below, overcast | 2.9 ms | 1.0 ms |
+| Below, storm | 4.1 ms | 1.6 ms |
 
----
+Each figure is the median of 7 runs of 24 frames, synchronised with the GPU. Low also caps the output at 1.25 megapixels. Run `npm run bench` after a build to measure your own machine.
 
-## Architecture
+## Limits
 
-No neural networks or cloud inference — all rendering and simulation run deterministically in real-time shaders and classic fluid math:
+- Phones and integrated GPUs have not been benchmarked. Phones start on Low or Medium, and quality drops automatically if the frame rate does.
+- Light shafts are a screen-space effect, so they are not in the `.hdr`.
+- The `.hdr` keeps the exposure of the viewport. It is not calibrated in physical units.
 
-- **Sky renderer (`src/weather/`, `src/shaders/`)**:
-  1. **Atmosphere (`atmosphereGLSL.ts`, `AtmosphereLuts.ts`)**: transmittance, multiple-scattering, sky-view and sky-irradiance look-up tables (Bruneton / Hillaire), redrawn only when the sun, turbidity or altitude change. No hand-painted twilight colours.
-  2. **Cloud field (`cloudFieldGLSL.ts`, `CloudTextures.ts`)**: a per-seed weather map holds convective cells (dome height, cell radius, synoptic cover). It defines an implicit surface with a flat condensation base and domed tops, displaced by billow volumes measured in km. The raymarch, the ocean shadows and the ocean reflections all read this one field.
-  3. **Cloud lighting (`skyscapeCloudShader.ts`)**: sphere-traced march, Beer-Lambert sun light with a forward lobe, diffusion-like multiple scattering, sky light from above and below, and air integrated up to each cloud. Rays are jittered and upsampled over time.
-  4. **Composite (`skyCompositeShader.ts`)**: sky, sun, fibrous cirrus (noise convolved along the wind), 28-wave ocean, quarter-resolution crepuscular rays, AgX tone mapping, and the 6-face linear `.hdr` export.
-- **Single Cloud Specimens (`public/volumes/`, `colab/generate_cloud_atlas.ipynb`)**: 14 gzipped `Uint8` density grids simulated with a PyTorch CUDA 3D Navier-Stokes solver (MacCormack advection, buoyancy, vorticity confinement, FFT pressure projection) and rendered via `src/shaders/cloudShader.ts`.
+## Contributing
 
----
+Bug reports and pull requests are welcome. For a rendering bug, please include the link from **Copy Link**, your GPU and your browser. Run `npm run typecheck` and `npm run build` before opening a pull request. `npm run media` regenerates the images on this page.
 
 ## License
 
-- **Code**: [MIT License](LICENSE)
-- **Exported Skies & Simulated Volumes**: CC0 1.0 Universal (Public Domain)
+Code is under the [MIT License](LICENSE). Exported skies and the simulated volumes are [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
